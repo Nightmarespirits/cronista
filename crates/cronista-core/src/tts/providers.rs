@@ -44,7 +44,7 @@ pub async fn synthesize_with_cache(
                 message: "Motor ONNX local no inicializado en este entorno.".into(),
             })?;
             let pack_id = if config.local_onnx_pack_id.trim().is_empty() {
-                "piper_es_mx_claude"
+                "kokoro_es_ef_dora"
             } else {
                 config.local_onnx_pack_id.trim()
             };

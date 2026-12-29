@@ -21,13 +21,17 @@ cronista/
 │           │   ├── sentence_splitter.rs # Divisor ES/EN con abreviaturas y detección de diálogos
 │           │   └── text_normalizer.rs   # Diccionario Regex, salto de citas [1] y URLs
 │           └── tts/
-│               ├── local_onnx.rs        # Motor ONNX Runtime nativo (ort 2.0) + gestor de modelos Piper VITS ES/EN offline
-│               ├── spanish_g2p.rs       # Conversor IPA Español/Inglés puro en Rust (0 dependencias externas / sin espeak-ng)
+│               ├── local_onnx.rs        # Motor ONNX Runtime nativo (ort 2.0): Kokoro-82M (24 kHz) y Piper VITS ES/EN offline
+│               ├── spanish_g2p.rs       # Conversor IPA Español/Inglés puro en Rust + tokenizadores Kokoro & Piper (sin espeak-ng)
 │               ├── providers.rs         # Router HTTP sin CORS: ONNX Local, ElevenLabs (/with-timestamps + prosodia) y API Genérica
 │               ├── audio_cache.rs       # Caché SHA-256 en disco (reutiliza audio y ahorra créditos API)
 │               ├── word_aligner.rs      # Alineación exacta carácter->palabra y estimador silábico-prosódico
 │               └── wav_encoder.rs       # Codificador WAV PCM 16-bit y concatenador de capítulos
 ├── src-tauri/                 # Contenedor Tauri v2 (Android, iOS, Desktop) y comandos IPC tipados
+│   └── gen/android/app/src/main/java/dev/cronista/app/
+│       ├── CronistaMediaService.kt      # Foreground Service Android: MediaSessionCompat, pantalla de bloqueo, WakeLock y AudioFocus
+│       ├── CronistaAudioBridge.kt       # Puente JS <-> Kotlin (window.CronistaAndroidAudio + eventos cronista-media-action)
+│       └── MainActivity.kt              # Registro del puente de audio y permisos de notificación Android 13+
 └── src/                       # Interfaz editorial en React + TypeScript + Vanilla CSS
     ├── core/                  # Bridge dual (Rust Tauri / Web Preview), AudiobookEngine con prefetching y storage IndexedDB
     └── components/            # Estantería, Lector inmersivo con karaoke, Reproductor Audiolibro y Estudio de Voz
@@ -37,11 +41,13 @@ cronista/
 
 ## Capacidades Clave
 
-- **ONNX Open Source Nativo por Defecto (\$0 · 100% Offline)** + **Extensible a cualquier proveedor**:
-  - **Motor ONNX Local en Rust (`ort 2.0`)**: ejecuta modelos neuronales abiertos **Piper VITS** en Español (`es-MX` Claudia HD / Aldo, `es-ES` David, `es-AR` Daniela) e Inglés (`en-US` Lessac, `en-GB` Cori) directamente en CPU con un conversor **G2P IPA en Rust puro** (sin necesidad de `espeak-ng`) y descarga directa desde Hugging Face.
+- **ONNX Open Source Nativo por Defecto ($0 · 100% Offline)** + **Extensible a cualquier proveedor**:
+  - **Kokoro-82M v1.0 (24 kHz · Apache-2.0) en Rust (`ort 2.0`)**: inferencia neuronal local de calidad estudio con base cuantizada compartida de 92 MB y embeddings individuales de ~0.5 MB (`ef_dora`, `em_alex`, `af_heart`, `af_bella`, `bm_george`).
+  - **Piper VITS (MIT) en Rust (`ort 2.0`)**: voces ultraligeras ES/EN (`es-MX` Claudia HD / Aldo, `es-ES` David, `es-AR` Daniela, `en-US` Lessac, `en-GB` Cori) con conversor **G2P IPA en Rust puro** (sin necesidad de `espeak-ng`).
   - **Voz del Sistema** instantánea offline en Español e Inglés con karaoke nativo.
   - **Conector Universal OpenAI-Compatible** desde Rust (sin CORS) con presets de 1 toque para **Kokoro-FastAPI (ES/EN)**, **Qwen3-TTS**, **OpenAI TTS** y **DeepInfra**.
   - **ElevenLabs Nativo** usando `/v1/text-to-speech/{voice_id}/with-timestamps` + continuidad prosódica (`previous_text` / `next_text`) y sincronización de voces de cuenta.
+- **Reproducción en segundo plano nativa en Android**: servicio en primer plano (`CronistaMediaService`) con `MediaSessionCompat`, controles en pantalla de bloqueo y audífonos Bluetooth, pausa automática al desconectar auriculares (`ACTION_AUDIO_BECOMING_NOISY`), manejo de `AudioFocus` y `WakeLock` para narrar con la pantalla apagada.
 - **Limpieza inteligente de documentos**: extrae y limpia **EPUB 2/3, PDF, DOCX, Markdown y TXT** eliminando cabeceras/pies repetitivos y números de página para lograr una narración continua tipo audiolibro.
 - **Experiencia de lectura moderna**: 4 temas editoriales (*Papel Marfil*, *Pergamino*, *Tinta Nocturna*, *OLED*), resaltado palabra por palabra, navegación libre con píldora *"Volver al narrador"*, temporizador de sueño (*Fin de capítulo* con *fade-out*) y diccionario Regex de pronunciación.
 
@@ -66,7 +72,7 @@ npm run dev
 # Escritorio (Linux/macOS/Windows)
 npm run tauri dev
 
-# Android (requiere Android SDK/NDK y targets Rust: rustup target add aarch64-linux-android)
-npm run tauri android init
-npm run tauri android dev
+# Android (proyecto ya inicializado con CronistaMediaService en src-tauri/gen/android)
+npx tauri android build --debug --apk --target aarch64
+npx tauri android dev
 ```

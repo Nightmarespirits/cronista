@@ -49,7 +49,7 @@ const PROVIDERS: Array<{
     kind: 'local_onnx',
     title: 'Motor ONNX Local (Rust)',
     badge: 'OPEN SOURCE · OFFLINE · $0',
-    subtitle: 'Inferencia nativa en Rust (ort 2.0) con modelos Piper VITS ES/EN y G2P español integrado.',
+    subtitle: 'Inferencia nativa en Rust (ort 2.0) con Kokoro-82M (24 kHz) y Piper VITS ES/EN sin internet.',
     icon: Cpu,
   },
   {
@@ -92,11 +92,16 @@ export function VoiceStudioView({
   const [testing, setTesting] = useState(false);
   const [syncingVoices, setSyncingVoices] = useState(false);
   const [downloadingPackId, setDownloadingPackId] = useState<string | null>(null);
+  const [onnxArchFilter, setOnnxArchFilter] = useState<'all' | 'kokoro_82m' | 'piper_vits'>('all');
   const [statusError, setStatusError] = useState<string | null>(null);
   const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [newPattern, setNewPattern] = useState('');
   const [newReplacement, setNewReplacement] = useState('');
   const [newIsRegex, setNewIsRegex] = useState(false);
+
+  const visibleOnnxPacks = onnxPacks.filter(
+    (pack) => onnxArchFilter === 'all' || pack.architecture === onnxArchFilter,
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -168,7 +173,7 @@ export function VoiceStudioView({
         <div className="masthead-brand">
           <h1>Estudio de Voz</h1>
           <p className="masthead-subtitle">
-            ONNX Runtime nativo en Rust por defecto · Conecta ElevenLabs o cualquier API cuando quieras.
+            Kokoro-82M y Piper VITS en ONNX Runtime nativo · Conecta ElevenLabs o cualquier API cuando quieras.
           </p>
         </div>
 
@@ -223,25 +228,49 @@ export function VoiceStudioView({
         })}
       </div>
 
-      {/* Native Rust ONNX Voice Pack Manager */}
+      {/* Native Rust ONNX Voice Pack Manager (Kokoro-82M + Piper VITS) */}
       {config.activeProvider === 'local_onnx' && (
         <div className="studio-panel">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
             <div>
               <h3 style={{ margin: '0 0 4px' }} className="font-serif-editorial">
-                Modelos Neuronales ONNX Offline (Rust `ort 2.0`)
+                Modelos Neuronales ONNX Offline (Kokoro-82M + Piper VITS)
               </h3>
               <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
-                Descarga una voz abierta directamente desde Hugging Face al almacenamiento local. Sin API keys, 100% privada y sin costo por carácter.
+                Kokoro-82M comparte una sola base cuantizada de 92 MB (+0.5 MB por cada voz nueva). Piper VITS ofrece voces ultraligeras para cualquier CPU.
               </p>
             </div>
-            <span className="provider-badge">G2P Español Puro en Rust</span>
+            <span className="provider-badge">Rust ort 2.0 · 100% Offline</span>
+          </div>
+
+          <div className="filter-row" style={{ marginBottom: 14 }}>
+            <button
+              className={`chip ${onnxArchFilter === 'all' ? 'active' : ''}`}
+              onClick={() => setOnnxArchFilter('all')}
+            >
+              Todas ({onnxPacks.length})
+            </button>
+            <button
+              id="filter-onnx-kokoro"
+              className={`chip ${onnxArchFilter === 'kokoro_82m' ? 'active' : ''}`}
+              onClick={() => setOnnxArchFilter('kokoro_82m')}
+            >
+              Kokoro-82M · 24 kHz Estudio ({onnxPacks.filter((p) => p.architecture === 'kokoro_82m').length})
+            </button>
+            <button
+              id="filter-onnx-piper"
+              className={`chip ${onnxArchFilter === 'piper_vits' ? 'active' : ''}`}
+              onClick={() => setOnnxArchFilter('piper_vits')}
+            >
+              Piper VITS · Ligero ({onnxPacks.filter((p) => p.architecture === 'piper_vits').length})
+            </button>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 10 }}>
-            {onnxPacks.map((pack) => {
+            {visibleOnnxPacks.map((pack) => {
               const isSelected = config.localOnnxPackId === pack.id;
               const isDownloading = downloadingPackId === pack.id;
+              const isKokoro = pack.architecture === 'kokoro_82m';
               return (
                 <div
                   key={pack.id}
@@ -261,7 +290,14 @@ export function VoiceStudioView({
                       <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--ink)' }}>
                         {pack.name}
                       </span>
-                      <span className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--ink-subtle)' }}>
+                      <span
+                        className="font-mono"
+                        style={{
+                          fontSize: '0.67rem',
+                          color: isKokoro ? 'var(--accent)' : 'var(--ink-subtle)',
+                          fontWeight: isKokoro ? 700 : 500,
+                        }}
+                      >
                         {pack.language} · {pack.sizeMb} MB
                       </span>
                     </div>
@@ -308,7 +344,9 @@ export function VoiceStudioView({
                           onClick={() => void handleDownloadPack(pack.id)}
                         >
                           <Download size={14} />
-                          {isDownloading ? 'Descargando...' : `Descargar (${pack.sizeMb} MB)`}
+                          {isDownloading
+                            ? 'Descargando...'
+                            : `Descargar (${pack.sizeMb <= 1 ? '<1 MB' : `${pack.sizeMb} MB`})`}
                         </button>
                         <button
                           className={`chip ${isSelected ? 'active' : ''}`}

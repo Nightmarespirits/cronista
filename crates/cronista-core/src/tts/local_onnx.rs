@@ -4,6 +4,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,15 +12,34 @@ use std::time::Duration;
 
 use crate::models::{CoreError, SynthesisPayload, SynthesisRequest};
 
-use super::spanish_g2p::{encode_piper_phoneme_ids, text_to_ipa_phonemes};
+use super::spanish_g2p::{
+    encode_kokoro_phoneme_ids, encode_piper_phoneme_ids, text_to_ipa_phonemes,
+};
 use super::wav_encoder::encode_float32_mono_wav;
 use super::word_aligner::estimate_word_boundaries;
+
+const KOKORO_SHARED_KEY: &str = "kokoro_v1_0_q8";
+const KOKORO_MODEL_URL: &str =
+    "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx";
+const KOKORO_TOKENIZER_URL: &str =
+    "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/tokenizer.json";
+const KOKORO_SAMPLE_RATE: u32 = 24_000;
+const KOKORO_STYLE_DIM: usize = 256;
+
+/// Supported native Rust ONNX TTS architectures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnnxArchitecture {
+    Kokoro82m,
+    PiperVits,
+}
 
 /// Curated open-source ONNX voice model definition hosted on Hugging Face.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnnxVoicePack {
     pub id: String,
+    pub architecture: OnnxArchitecture,
     pub name: String,
     pub engine_label: String,
     pub language: String,
@@ -30,6 +50,10 @@ pub struct OnnxVoicePack {
     pub license: String,
     pub model_url: String,
     pub config_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_model_key: Option<String>,
     pub installed: bool,
 }
 
@@ -54,25 +78,114 @@ pub struct PiperInferenceConfig {
     pub noise_w: Option<f32>,
 }
 
-/// Official open-source Spanish & English Piper VITS ONNX voice catalog.
+/// Official open-source Spanish & English Kokoro-82M + Piper VITS ONNX voice catalog.
 pub fn builtin_onnx_catalog() -> Vec<OnnxVoicePack> {
     vec![
+        // --- Kokoro-82M v1.0 (Apache-2.0 · 24 kHz Studio · Shared 92 MB quantized base + 0.5 MB per voice) ---
         OnnxVoicePack {
-            id: "piper_es_mx_ald".into(),
-            name: "Aldo · Español Latino".into(),
-            engine_label: "Piper VITS · ONNX Runtime".into(),
-            language: "es-MX".into(),
-            accent: "Latinoamérica (MX)".into(),
-            gender: "Masculina".into(),
-            quality: "Media · Rápida".into(),
-            size_mb: 63,
-            license: "MIT / Open Weights".into(),
-            model_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/ald/medium/es_MX-ald-medium.onnx".into(),
-            config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/ald/medium/es_MX-ald-medium.onnx.json".into(),
+            id: "kokoro_es_ef_dora".into(),
+            architecture: OnnxArchitecture::Kokoro82m,
+            name: "Dora · Kokoro-82M Español HD".into(),
+            engine_label: "Kokoro-82M Q8 · 24 kHz ONNX".into(),
+            language: "es-ES".into(),
+            accent: "Español Neutro".into(),
+            gender: "Femenina".into(),
+            quality: "Estudio · Ultra Natural".into(),
+            size_mb: 92,
+            license: "Apache-2.0".into(),
+            model_url: KOKORO_MODEL_URL.into(),
+            config_url: KOKORO_TOKENIZER_URL.into(),
+            voice_url: Some(
+                "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/ef_dora.bin"
+                    .into(),
+            ),
+            shared_model_key: Some(KOKORO_SHARED_KEY.into()),
             installed: false,
         },
         OnnxVoicePack {
+            id: "kokoro_es_em_alex".into(),
+            architecture: OnnxArchitecture::Kokoro82m,
+            name: "Alex · Kokoro-82M Español HD".into(),
+            engine_label: "Kokoro-82M Q8 · 24 kHz ONNX".into(),
+            language: "es-ES".into(),
+            accent: "Español Neutro".into(),
+            gender: "Masculina".into(),
+            quality: "Estudio · Profunda".into(),
+            size_mb: 92,
+            license: "Apache-2.0".into(),
+            model_url: KOKORO_MODEL_URL.into(),
+            config_url: KOKORO_TOKENIZER_URL.into(),
+            voice_url: Some(
+                "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/em_alex.bin"
+                    .into(),
+            ),
+            shared_model_key: Some(KOKORO_SHARED_KEY.into()),
+            installed: false,
+        },
+        OnnxVoicePack {
+            id: "kokoro_en_af_heart".into(),
+            architecture: OnnxArchitecture::Kokoro82m,
+            name: "Heart · Kokoro-82M English Studio".into(),
+            engine_label: "Kokoro-82M Q8 · 24 kHz ONNX".into(),
+            language: "en-US".into(),
+            accent: "United States".into(),
+            gender: "Female".into(),
+            quality: "Frontier · Audiobook".into(),
+            size_mb: 92,
+            license: "Apache-2.0".into(),
+            model_url: KOKORO_MODEL_URL.into(),
+            config_url: KOKORO_TOKENIZER_URL.into(),
+            voice_url: Some(
+                "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/af_heart.bin"
+                    .into(),
+            ),
+            shared_model_key: Some(KOKORO_SHARED_KEY.into()),
+            installed: false,
+        },
+        OnnxVoicePack {
+            id: "kokoro_en_af_bella".into(),
+            architecture: OnnxArchitecture::Kokoro82m,
+            name: "Bella · Kokoro-82M Warm".into(),
+            engine_label: "Kokoro-82M Q8 · 24 kHz ONNX".into(),
+            language: "en-US".into(),
+            accent: "United States".into(),
+            gender: "Female".into(),
+            quality: "Studio · Expressive".into(),
+            size_mb: 92,
+            license: "Apache-2.0".into(),
+            model_url: KOKORO_MODEL_URL.into(),
+            config_url: KOKORO_TOKENIZER_URL.into(),
+            voice_url: Some(
+                "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/af_bella.bin"
+                    .into(),
+            ),
+            shared_model_key: Some(KOKORO_SHARED_KEY.into()),
+            installed: false,
+        },
+        OnnxVoicePack {
+            id: "kokoro_en_bm_george".into(),
+            architecture: OnnxArchitecture::Kokoro82m,
+            name: "George · Kokoro-82M British".into(),
+            engine_label: "Kokoro-82M Q8 · 24 kHz ONNX".into(),
+            language: "en-GB".into(),
+            accent: "United Kingdom".into(),
+            gender: "Male".into(),
+            quality: "Studio · Literary".into(),
+            size_mb: 92,
+            license: "Apache-2.0".into(),
+            model_url: KOKORO_MODEL_URL.into(),
+            config_url: KOKORO_TOKENIZER_URL.into(),
+            voice_url: Some(
+                "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/bm_george.bin"
+                    .into(),
+            ),
+            shared_model_key: Some(KOKORO_SHARED_KEY.into()),
+            installed: false,
+        },
+        // --- Piper VITS (MIT / Open Weights · Ultra-fast lightweight CPU models) ---
+        OnnxVoicePack {
             id: "piper_es_mx_claude".into(),
+            architecture: OnnxArchitecture::PiperVits,
             name: "Claudia · Español Latino HD".into(),
             engine_label: "Piper VITS High · ONNX Runtime".into(),
             language: "es-MX".into(),
@@ -83,10 +196,30 @@ pub fn builtin_onnx_catalog() -> Vec<OnnxVoicePack> {
             license: "MIT / Open Weights".into(),
             model_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/claude/high/es_MX-claude-high.onnx".into(),
             config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/claude/high/es_MX-claude-high.onnx.json".into(),
+            voice_url: None,
+            shared_model_key: None,
+            installed: false,
+        },
+        OnnxVoicePack {
+            id: "piper_es_mx_ald".into(),
+            architecture: OnnxArchitecture::PiperVits,
+            name: "Aldo · Español Latino".into(),
+            engine_label: "Piper VITS · ONNX Runtime".into(),
+            language: "es-MX".into(),
+            accent: "Latinoamérica (MX)".into(),
+            gender: "Masculina".into(),
+            quality: "Media · Rápida".into(),
+            size_mb: 63,
+            license: "MIT / Open Weights".into(),
+            model_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/ald/medium/es_MX-ald-medium.onnx".into(),
+            config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/ald/medium/es_MX-ald-medium.onnx.json".into(),
+            voice_url: None,
+            shared_model_key: None,
             installed: false,
         },
         OnnxVoicePack {
             id: "piper_es_es_davefx".into(),
+            architecture: OnnxArchitecture::PiperVits,
             name: "David · Español España".into(),
             engine_label: "Piper VITS · ONNX Runtime".into(),
             language: "es-ES".into(),
@@ -97,10 +230,13 @@ pub fn builtin_onnx_catalog() -> Vec<OnnxVoicePack> {
             license: "MIT / Open Weights".into(),
             model_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx".into(),
             config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json".into(),
+            voice_url: None,
+            shared_model_key: None,
             installed: false,
         },
         OnnxVoicePack {
             id: "piper_es_ar_daniela".into(),
+            architecture: OnnxArchitecture::PiperVits,
             name: "Daniela · Español Río de la Plata".into(),
             engine_label: "Piper VITS High · ONNX Runtime".into(),
             language: "es-AR".into(),
@@ -111,10 +247,13 @@ pub fn builtin_onnx_catalog() -> Vec<OnnxVoicePack> {
             license: "MIT / Open Weights".into(),
             model_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_AR/daniela/high/es_AR-daniela-high.onnx".into(),
             config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_AR/daniela/high/es_AR-daniela-high.onnx.json".into(),
+            voice_url: None,
+            shared_model_key: None,
             installed: false,
         },
         OnnxVoicePack {
             id: "piper_en_us_lessac".into(),
+            architecture: OnnxArchitecture::PiperVits,
             name: "Lessac · English US Studio".into(),
             engine_label: "Piper VITS High · ONNX Runtime".into(),
             language: "en-US".into(),
@@ -125,10 +264,13 @@ pub fn builtin_onnx_catalog() -> Vec<OnnxVoicePack> {
             license: "MIT / Open Weights".into(),
             model_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high/en_US-lessac-high.onnx".into(),
             config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high/en_US-lessac-high.onnx.json".into(),
+            voice_url: None,
+            shared_model_key: None,
             installed: false,
         },
         OnnxVoicePack {
             id: "piper_en_gb_cori".into(),
+            architecture: OnnxArchitecture::PiperVits,
             name: "Cori · English UK Classic".into(),
             engine_label: "Piper VITS High · ONNX Runtime".into(),
             language: "en-GB".into(),
@@ -139,12 +281,19 @@ pub fn builtin_onnx_catalog() -> Vec<OnnxVoicePack> {
             license: "MIT / Open Weights".into(),
             model_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/cori/high/en_GB-cori-high.onnx".into(),
             config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/cori/high/en_GB-cori-high.onnx.json".into(),
+            voice_url: None,
+            shared_model_key: None,
             installed: false,
         },
     ]
 }
 
-/// Manages local ONNX model storage, Hugging Face downloads, and deletion on disk.
+pub fn find_onnx_pack(pack_id: &str) -> Option<OnnxVoicePack> {
+    builtin_onnx_catalog().into_iter().find(|p| p.id == pack_id)
+}
+
+/// Manages local ONNX model storage, shared Kokoro weights deduplication,
+/// Hugging Face downloads, and deletion on disk.
 #[derive(Debug, Clone)]
 pub struct OnnxModelManager {
     root: PathBuf,
@@ -161,81 +310,101 @@ impl OnnxModelManager {
         self.root.join(pack_id)
     }
 
+    pub fn shared_dir(&self, shared_key: &str) -> PathBuf {
+        self.root.join("_shared").join(shared_key)
+    }
+
     pub fn model_path(&self, pack_id: &str) -> PathBuf {
+        if let Some(pack) = find_onnx_pack(pack_id) {
+            if let Some(key) = pack.shared_model_key {
+                return self.shared_dir(&key).join("model.onnx");
+            }
+        }
         self.pack_dir(pack_id).join("model.onnx")
     }
 
     pub fn config_path(&self, pack_id: &str) -> PathBuf {
+        if let Some(pack) = find_onnx_pack(pack_id) {
+            if let Some(key) = pack.shared_model_key {
+                return self.shared_dir(&key).join("tokenizer.json");
+            }
+        }
         self.pack_dir(pack_id).join("model.onnx.json")
     }
 
+    pub fn voice_embedding_path(&self, pack_id: &str) -> PathBuf {
+        self.pack_dir(pack_id).join("voice.bin")
+    }
+
     pub fn is_installed(&self, pack_id: &str) -> bool {
-        self.model_path(pack_id).is_file() && self.config_path(pack_id).is_file()
+        let Some(pack) = find_onnx_pack(pack_id) else {
+            return self.pack_dir(pack_id).join("model.onnx").is_file()
+                && self.pack_dir(pack_id).join("model.onnx.json").is_file();
+        };
+        let base_ok = self.model_path(pack_id).is_file() && self.config_path(pack_id).is_file();
+        match pack.architecture {
+            OnnxArchitecture::PiperVits => base_ok,
+            OnnxArchitecture::Kokoro82m => base_ok && self.voice_embedding_path(pack_id).is_file(),
+        }
     }
 
     pub fn list_packs(&self) -> Vec<OnnxVoicePack> {
+        let shared_kokoro_ready = self.shared_dir(KOKORO_SHARED_KEY).join("model.onnx").is_file();
         builtin_onnx_catalog()
             .into_iter()
             .map(|mut pack| {
                 pack.installed = self.is_installed(&pack.id);
+                // If shared Kokoro base weights are already downloaded, additional Kokoro voices only need 1 MB
+                if pack.architecture == OnnxArchitecture::Kokoro82m
+                    && shared_kokoro_ready
+                    && !pack.installed
+                {
+                    pack.size_mb = 1;
+                }
                 pack
             })
             .collect()
     }
 
-    /// Downloads `.onnx` weights and `.onnx.json` phoneme config directly from Hugging Face.
+    /// Downloads `.onnx` weights, tokenizer/phoneme JSON config, and (for Kokoro) voice `.bin` embedding.
     pub async fn download_pack(&self, pack_id: &str) -> Result<OnnxVoicePack, CoreError> {
-        let mut pack = builtin_onnx_catalog()
-            .into_iter()
-            .find(|p| p.id == pack_id)
-            .ok_or_else(|| CoreError::TtsProvider {
-                status: 404,
-                message: format!("Paquete ONNX desconocido: {pack_id}"),
-            })?;
+        let mut pack = find_onnx_pack(pack_id).ok_or_else(|| CoreError::TtsProvider {
+            status: 404,
+            message: format!("Paquete ONNX desconocido: {pack_id}"),
+        })?;
 
         let dir = self.pack_dir(pack_id);
         std::fs::create_dir_all(&dir)?;
 
+        let model_dst = self.model_path(pack_id);
+        let cfg_dst = self.config_path(pack_id);
+        if let Some(parent) = model_dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
         let client = Client::builder()
-            .timeout(Duration::from_secs(300))
+            .timeout(Duration::from_secs(360))
             .build()
             .map_err(|e| CoreError::Network(e.to_string()))?;
 
-        // 1. Download config JSON first (small, fast validation)
-        let cfg_res = client
-            .get(&pack.config_url)
-            .send()
-            .await
-            .map_err(|e| CoreError::Network(format!("Error descargando config ONNX: {e}")))?;
-        if !cfg_res.status().is_success() {
-            return Err(CoreError::TtsProvider {
-                status: cfg_res.status().as_u16(),
-                message: "No se pudo descargar el archivo .onnx.json del modelo.".into(),
-            });
+        // 1. Download tokenizer / phoneme config JSON if not already cached (shared for Kokoro)
+        if !cfg_dst.is_file() {
+            let cfg_bytes = download_bytes(&client, &pack.config_url, "configuración ONNX").await?;
+            std::fs::write(&cfg_dst, &cfg_bytes)?;
         }
-        let cfg_bytes = cfg_res
-            .bytes()
-            .await
-            .map_err(|e| CoreError::Network(e.to_string()))?;
-        std::fs::write(self.config_path(pack_id), &cfg_bytes)?;
 
-        // 2. Download ONNX weights
-        let model_res = client
-            .get(&pack.model_url)
-            .send()
-            .await
-            .map_err(|e| CoreError::Network(format!("Error descargando modelo ONNX: {e}")))?;
-        if !model_res.status().is_success() {
-            return Err(CoreError::TtsProvider {
-                status: model_res.status().as_u16(),
-                message: "No se pudo descargar los pesos .onnx del modelo.".into(),
-            });
+        // 2. Download ONNX weights if not already cached (shared 92 MB for Kokoro)
+        if !model_dst.is_file() {
+            let model_bytes = download_bytes(&client, &pack.model_url, "pesos .onnx").await?;
+            std::fs::write(&model_dst, &model_bytes)?;
         }
-        let model_bytes = model_res
-            .bytes()
-            .await
-            .map_err(|e| CoreError::Network(e.to_string()))?;
-        std::fs::write(self.model_path(pack_id), &model_bytes)?;
+
+        // 3. For Kokoro-82M, download the 522 KB voice style embedding
+        if let Some(voice_url) = &pack.voice_url {
+            let voice_dst = self.voice_embedding_path(pack_id);
+            let voice_bytes = download_bytes(&client, voice_url, "embedding de voz Kokoro").await?;
+            std::fs::write(voice_dst, &voice_bytes)?;
+        }
 
         pack.installed = true;
         Ok(pack)
@@ -244,19 +413,109 @@ impl OnnxModelManager {
     pub fn delete_pack(&self, pack_id: &str) -> Result<(), CoreError> {
         let dir = self.pack_dir(pack_id);
         if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
+            std::fs::remove_dir_all(&dir)?;
+        }
+
+        // If deleting a Kokoro pack and no other Kokoro voice remains installed, free the shared 92 MB base
+        if let Some(pack) = find_onnx_pack(pack_id) {
+            if let Some(shared_key) = pack.shared_model_key {
+                let any_remaining = builtin_onnx_catalog().into_iter().any(|other| {
+                    other.id != pack_id
+                        && other.shared_model_key.as_deref() == Some(shared_key.as_str())
+                        && self.voice_embedding_path(&other.id).is_file()
+                });
+                if !any_remaining {
+                    let shared = self.shared_dir(&shared_key);
+                    if shared.exists() {
+                        let _ = std::fs::remove_dir_all(shared);
+                    }
+                }
+            }
         }
         Ok(())
     }
 }
 
-struct LoadedOnnxModel {
-    pack_id: String,
-    session: Session,
-    config: PiperOnnxConfig,
+async fn download_bytes(client: &Client, url: &str, label: &str) -> Result<Vec<u8>, CoreError> {
+    let res = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| CoreError::Network(format!("Error descargando {label}: {e}")))?;
+    if !res.status().is_success() {
+        return Err(CoreError::TtsProvider {
+            status: res.status().as_u16(),
+            message: format!("No se pudo descargar {label} (HTTP {}).", res.status().as_u16()),
+        });
+    }
+    let bytes = res
+        .bytes()
+        .await
+        .map_err(|e| CoreError::Network(e.to_string()))?;
+    Ok(bytes.to_vec())
 }
 
-/// Native Rust ONNX Runtime inference engine (`ort 2.0`) running Piper VITS models offline.
+/// Parses Kokoro-82M `tokenizer.json` to extract `model.vocab` (`phoneme -> token_id`).
+pub fn parse_kokoro_vocab(raw_json: &str) -> Result<HashMap<String, i64>, CoreError> {
+    let root: Value = serde_json::from_str(raw_json)?;
+    let vocab_obj = root
+        .get("model")
+        .and_then(|m| m.get("vocab"))
+        .and_then(Value::as_object)
+        .or_else(|| root.get("vocab").and_then(Value::as_object))
+        .ok_or_else(|| CoreError::TtsProvider {
+            status: 500,
+            message: "tokenizer.json de Kokoro no contiene el mapa model.vocab.".into(),
+        })?;
+
+    let mut map = HashMap::with_capacity(vocab_obj.len());
+    for (k, v) in vocab_obj {
+        if let Some(id) = v.as_i64() {
+            map.insert(k.clone(), id);
+        }
+    }
+    Ok(map)
+}
+
+/// Extracts the 256-dim Kokoro style vector (`f32`) for a phoneme sequence length from raw `.bin` bytes.
+/// Each Kokoro v1.0 voice `.bin` stores `[510, 1, 256]` little-endian `f32` values (522,240 bytes).
+pub fn parse_kokoro_style_vector(
+    voice_bytes: &[u8],
+    phoneme_token_count: usize,
+) -> Result<Vec<f32>, CoreError> {
+    let stride_bytes = KOKORO_STYLE_DIM * 4;
+    if voice_bytes.len() < stride_bytes {
+        return Err(CoreError::TtsProvider {
+            status: 500,
+            message: "Archivo voice.bin de Kokoro corrupto o incompleto.".into(),
+        });
+    }
+    let max_rows = voice_bytes.len() / stride_bytes;
+    let row_idx = phoneme_token_count.min(max_rows.saturating_sub(1));
+    let start = row_idx * stride_bytes;
+    let slice = &voice_bytes[start..start + stride_bytes];
+
+    let mut style = Vec::with_capacity(KOKORO_STYLE_DIM);
+    for chunk in slice.chunks_exact(4) {
+        style.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Ok(style)
+}
+
+enum LoadedModelConfig {
+    Piper(PiperOnnxConfig),
+    Kokoro { vocab: HashMap<String, i64> },
+}
+
+struct LoadedOnnxModel {
+    session_key: String,
+    session: Session,
+    config: LoadedModelConfig,
+}
+
+/// Native Rust ONNX Runtime inference engine (`ort 2.0`) supporting both:
+/// - **Kokoro-82M v1.0** (StyleTTS2 · 24 kHz studio voices, shared quantized ONNX session)
+/// - **Piper VITS** (ultra-lightweight fast offline voices)
 pub struct OnnxTtsEngine {
     manager: OnnxModelManager,
     env: Mutex<Option<Environment>>,
@@ -277,8 +536,12 @@ impl OnnxTtsEngine {
     }
 
     pub fn evict_pack(&self, pack_id: &str) {
+        let session_key = session_cache_key(pack_id);
         if let Ok(mut guard) = self.loaded.lock() {
-            if guard.as_ref().is_some_and(|m| m.pack_id == pack_id) {
+            if guard
+                .as_ref()
+                .is_some_and(|m| m.session_key == session_key || m.session_key == pack_id)
+            {
                 *guard = None;
             }
         }
@@ -303,7 +566,7 @@ impl OnnxTtsEngine {
         Ok(env)
     }
 
-    /// Synthesizes speech offline using the installed Piper ONNX voice pack.
+    /// Synthesizes speech offline using the installed Kokoro-82M or Piper VITS ONNX voice pack.
     pub fn synthesize(
         &self,
         pack_id: &str,
@@ -318,6 +581,11 @@ impl OnnxTtsEngine {
             });
         }
 
+        let arch = find_onnx_pack(pack_id)
+            .map(|p| p.architecture)
+            .unwrap_or(OnnxArchitecture::PiperVits);
+        let session_key = session_cache_key(pack_id);
+
         let env = self.ensure_env()?;
         let mut loaded_guard = self.loaded.lock().map_err(|_| CoreError::TtsProvider {
             status: 500,
@@ -326,11 +594,19 @@ impl OnnxTtsEngine {
 
         let needs_load = loaded_guard
             .as_ref()
-            .is_none_or(|m| m.pack_id != pack_id);
+            .is_none_or(|m| m.session_key != session_key);
 
         if needs_load {
             let cfg_raw = std::fs::read_to_string(self.manager.config_path(pack_id))?;
-            let config: PiperOnnxConfig = serde_json::from_str(&cfg_raw)?;
+            let config = match arch {
+                OnnxArchitecture::PiperVits => {
+                    LoadedModelConfig::Piper(serde_json::from_str(&cfg_raw)?)
+                }
+                OnnxArchitecture::Kokoro82m => LoadedModelConfig::Kokoro {
+                    vocab: parse_kokoro_vocab(&cfg_raw)?,
+                },
+            };
+
             let session = Session::builder(&env)
                 .map_err(|e| CoreError::TtsProvider {
                     status: 500,
@@ -348,7 +624,7 @@ impl OnnxTtsEngine {
                 })?;
 
             *loaded_guard = Some(LoadedOnnxModel {
-                pack_id: pack_id.to_string(),
+                session_key,
                 session,
                 config,
             });
@@ -356,81 +632,24 @@ impl OnnxTtsEngine {
 
         let model = loaded_guard.as_mut().unwrap();
         let phonemes = text_to_ipa_phonemes(&request.text, &request.language);
-        let phoneme_ids = encode_piper_phoneme_ids(&phonemes, &model.config.phoneme_id_map);
-        let seq_len = phoneme_ids.len();
 
-        let base_length_scale = model
-            .config
-            .inference
-            .as_ref()
-            .and_then(|i| i.length_scale)
-            .unwrap_or(1.0);
-        let speed = request.speed.clamp(0.5, 2.5);
-        let length_scale = base_length_scale / speed;
-        let noise_scale = model
-            .config
-            .inference
-            .as_ref()
-            .and_then(|i| i.noise_scale)
-            .unwrap_or(0.667);
-        let noise_w = model
-            .config
-            .inference
-            .as_ref()
-            .and_then(|i| i.noise_w)
-            .unwrap_or(0.8);
+        let (samples, sample_rate) = match &model.config {
+            LoadedModelConfig::Piper(piper_cfg) => {
+                run_piper_inference(&mut model.session, piper_cfg, &phonemes, request.speed)?
+            }
+            LoadedModelConfig::Kokoro { vocab } => {
+                let voice_bytes = std::fs::read(self.manager.voice_embedding_path(pack_id))?;
+                run_kokoro_inference(
+                    &mut model.session,
+                    vocab,
+                    &voice_bytes,
+                    &phonemes,
+                    request.speed,
+                )?
+            }
+        };
 
-        let input_tensor = Tensor::from_array(([1usize, seq_len], phoneme_ids))
-            .map_err(|e| CoreError::TtsProvider {
-                status: 500,
-                message: format!("Error tensor input ONNX: {e}"),
-            })?;
-        let lengths_tensor = Tensor::from_array(([1usize], vec![seq_len as i64]))
-            .map_err(|e| CoreError::TtsProvider {
-                status: 500,
-                message: format!("Error tensor input_lengths ONNX: {e}"),
-            })?;
-        let scales_tensor =
-            Tensor::from_array(([3usize], vec![noise_scale, length_scale, noise_w])).map_err(
-                |e| CoreError::TtsProvider {
-                    status: 500,
-                    message: format!("Error tensor scales ONNX: {e}"),
-                },
-            )?;
-
-        let outputs = if model.config.num_speakers > 1 {
-            let sid_tensor =
-                Tensor::from_array(([1usize], vec![0i64])).map_err(|e| CoreError::TtsProvider {
-                    status: 500,
-                    message: format!("Error tensor sid ONNX: {e}"),
-                })?;
-            model.session.run(ort::inputs![
-                "input" => input_tensor,
-                "input_lengths" => lengths_tensor,
-                "scales" => scales_tensor,
-                "sid" => sid_tensor,
-            ])
-        } else {
-            model.session.run(ort::inputs![
-                "input" => input_tensor,
-                "input_lengths" => lengths_tensor,
-                "scales" => scales_tensor,
-            ])
-        }
-        .map_err(|e| CoreError::TtsProvider {
-            status: 500,
-            message: format!("Error ejecutando inferencia ONNX: {e}"),
-        })?;
-
-        let (_shape, samples) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| CoreError::TtsProvider {
-                status: 500,
-                message: format!("Error leyendo salida de audio ONNX: {e}"),
-            })?;
-
-        let sample_rate = model.config.audio.sample_rate.max(16000);
-        let wav_bytes = encode_float32_mono_wav(samples, sample_rate);
+        let wav_bytes = encode_float32_mono_wav(&samples, sample_rate);
         let duration_ms = ((samples.len() as f64 / sample_rate as f64) * 1000.0).round() as u64;
         let boundaries = estimate_word_boundaries(&request.text, duration_ms);
 
@@ -445,4 +664,147 @@ impl OnnxTtsEngine {
 
         Ok((wav_bytes, payload))
     }
+}
+
+fn session_cache_key(pack_id: &str) -> String {
+    find_onnx_pack(pack_id)
+        .and_then(|p| p.shared_model_key)
+        .unwrap_or_else(|| pack_id.to_string())
+}
+
+fn run_piper_inference(
+    session: &mut Session,
+    config: &PiperOnnxConfig,
+    phonemes: &[String],
+    speed: f32,
+) -> Result<(Vec<f32>, u32), CoreError> {
+    let phoneme_ids = encode_piper_phoneme_ids(phonemes, &config.phoneme_id_map);
+    let seq_len = phoneme_ids.len();
+
+    let base_length_scale = config
+        .inference
+        .as_ref()
+        .and_then(|i| i.length_scale)
+        .unwrap_or(1.0);
+    let length_scale = base_length_scale / speed.clamp(0.5, 2.5);
+    let noise_scale = config
+        .inference
+        .as_ref()
+        .and_then(|i| i.noise_scale)
+        .unwrap_or(0.667);
+    let noise_w = config
+        .inference
+        .as_ref()
+        .and_then(|i| i.noise_w)
+        .unwrap_or(0.8);
+
+    let input_tensor = Tensor::from_array(([1usize, seq_len], phoneme_ids)).map_err(|e| {
+        CoreError::TtsProvider {
+            status: 500,
+            message: format!("Error tensor input Piper ONNX: {e}"),
+        }
+    })?;
+    let lengths_tensor = Tensor::from_array(([1usize], vec![seq_len as i64])).map_err(|e| {
+        CoreError::TtsProvider {
+            status: 500,
+            message: format!("Error tensor input_lengths Piper ONNX: {e}"),
+        }
+    })?;
+    let scales_tensor =
+        Tensor::from_array(([3usize], vec![noise_scale, length_scale, noise_w])).map_err(|e| {
+            CoreError::TtsProvider {
+                status: 500,
+                message: format!("Error tensor scales Piper ONNX: {e}"),
+            }
+        })?;
+
+    let outputs = if config.num_speakers > 1 {
+        let sid_tensor =
+            Tensor::from_array(([1usize], vec![0i64])).map_err(|e| CoreError::TtsProvider {
+                status: 500,
+                message: format!("Error tensor sid Piper ONNX: {e}"),
+            })?;
+        session.run(ort::inputs![
+            "input" => input_tensor,
+            "input_lengths" => lengths_tensor,
+            "scales" => scales_tensor,
+            "sid" => sid_tensor,
+        ])
+    } else {
+        session.run(ort::inputs![
+            "input" => input_tensor,
+            "input_lengths" => lengths_tensor,
+            "scales" => scales_tensor,
+        ])
+    }
+    .map_err(|e| CoreError::TtsProvider {
+        status: 500,
+        message: format!("Error ejecutando inferencia Piper ONNX: {e}"),
+    })?;
+
+    let (_shape, samples) =
+        outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| CoreError::TtsProvider {
+                status: 500,
+                message: format!("Error leyendo salida de audio Piper ONNX: {e}"),
+            })?;
+
+    Ok((samples.to_vec(), config.audio.sample_rate.max(16_000)))
+}
+
+fn run_kokoro_inference(
+    session: &mut Session,
+    vocab: &HashMap<String, i64>,
+    voice_bytes: &[u8],
+    phonemes: &[String],
+    speed: f32,
+) -> Result<(Vec<f32>, u32), CoreError> {
+    let input_ids = encode_kokoro_phoneme_ids(phonemes, vocab);
+    let seq_len = input_ids.len();
+    // Style row corresponds to the phoneme count without the 2 boundary pads
+    let phoneme_count = seq_len.saturating_sub(2);
+    let style_vec = parse_kokoro_style_vector(voice_bytes, phoneme_count)?;
+
+    let ids_tensor = Tensor::from_array(([1usize, seq_len], input_ids)).map_err(|e| {
+        CoreError::TtsProvider {
+            status: 500,
+            message: format!("Error tensor input_ids Kokoro ONNX: {e}"),
+        }
+    })?;
+    let style_tensor =
+        Tensor::from_array(([1usize, KOKORO_STYLE_DIM], style_vec)).map_err(|e| {
+            CoreError::TtsProvider {
+                status: 500,
+                message: format!("Error tensor style Kokoro ONNX: {e}"),
+            }
+        })?;
+    let speed_tensor =
+        Tensor::from_array(([1usize], vec![speed.clamp(0.5, 2.5)])).map_err(|e| {
+            CoreError::TtsProvider {
+                status: 500,
+                message: format!("Error tensor speed Kokoro ONNX: {e}"),
+            }
+        })?;
+
+    let outputs = session
+        .run(ort::inputs![
+            "input_ids" => ids_tensor,
+            "style" => style_tensor,
+            "speed" => speed_tensor,
+        ])
+        .map_err(|e| CoreError::TtsProvider {
+            status: 500,
+            message: format!("Error ejecutando inferencia Kokoro-82M ONNX: {e}"),
+        })?;
+
+    let (_shape, samples) =
+        outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| CoreError::TtsProvider {
+                status: 500,
+                message: format!("Error leyendo salida de audio Kokoro-82M ONNX: {e}"),
+            })?;
+
+    Ok((samples.to_vec(), KOKORO_SAMPLE_RATE))
 }

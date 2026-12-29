@@ -325,3 +325,49 @@ pub fn encode_piper_phoneme_ids(
     ids.push(eos_id);
     ids
 }
+
+/// Encodes IPA phoneme tokens into Kokoro-82M `input_ids` (`[0, tok_1, ..., tok_N, 0]`, max 510 tokens).
+/// Uses the `model.vocab` map loaded from `tokenizer.json` (with fallback to Kokoro v1.0 IPA table).
+pub fn encode_kokoro_phoneme_ids(
+    phonemes: &[String],
+    vocab: &HashMap<String, i64>,
+) -> Vec<i64> {
+    let mut ids = Vec::with_capacity(phonemes.len().min(510) + 2);
+    ids.push(0); // Kokoro BOS pad token
+
+    for sym in phonemes {
+        if ids.len() >= 511 {
+            break;
+        }
+        if let Some(&id) = vocab.get(sym) {
+            ids.push(id);
+        } else if sym == "g" {
+            if let Some(&id) = vocab.get("ɡ") {
+                ids.push(id);
+            }
+        } else if sym == "ɡ" {
+            if let Some(&id) = vocab.get("g") {
+                ids.push(id);
+            }
+        } else if sym == "r" {
+            if let Some(&id) = vocab.get("ɾ") {
+                ids.push(id);
+            }
+        } else {
+            // Try character-by-character fallback for multi-char symbols
+            for ch in sym.chars() {
+                if ids.len() >= 511 {
+                    break;
+                }
+                let key = ch.to_string();
+                if let Some(&id) = vocab.get(&key) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+
+    ids.push(0); // Kokoro EOS pad token
+    ids
+}
+

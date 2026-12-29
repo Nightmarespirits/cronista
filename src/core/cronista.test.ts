@@ -10,7 +10,11 @@ import {
   getBookStats,
   splitSentencesClient,
 } from './sampleBooks';
-import { DEFAULT_NARRATION_RULES } from '../types/cronista';
+import {
+  BUILTIN_ONNX_PACKS,
+  DEFAULT_NARRATION_RULES,
+  DEFAULT_TTS_CONFIG,
+} from '../types/cronista';
 
 describe('Cronista Frontend Core', () => {
   it('splits Spanish/English sentences preserving abbreviations and inverted punctuation', () => {
@@ -54,5 +58,14 @@ describe('Cronista Frontend Core', () => {
     expect(sentences.length).toBeGreaterThan(8);
     expect(sentences[0].globalIndex).toBe(0);
     expect(getBookStats(samples[0]).totalWords).toBeGreaterThan(150);
+  });
+
+  it('ships both Kokoro-82M and Piper VITS ONNX voice packs and defaults to local_onnx', () => {
+    const kokoro = BUILTIN_ONNX_PACKS.filter((p) => p.architecture === 'kokoro_82m');
+    const piper = BUILTIN_ONNX_PACKS.filter((p) => p.architecture === 'piper_vits');
+    expect(kokoro.length).toBeGreaterThanOrEqual(5);
+    expect(piper.length).toBeGreaterThanOrEqual(6);
+    expect(DEFAULT_TTS_CONFIG.activeProvider).toBe('local_onnx');
+    expect(DEFAULT_TTS_CONFIG.localOnnxPackId).toBe('kokoro_es_ef_dora');
   });
 });

@@ -119,8 +119,11 @@ export interface NarrationRules {
   customRules: PronunciationRule[];
 }
 
+export type OnnxArchitecture = 'kokoro_82m' | 'piper_vits';
+
 export interface OnnxVoicePack {
   id: string;
+  architecture: OnnxArchitecture;
   name: string;
   engineLabel: string;
   language: string;
@@ -131,6 +134,8 @@ export interface OnnxVoicePack {
   license: string;
   modelUrl: string;
   configUrl: string;
+  voiceUrl?: string;
+  sharedModelKey?: string;
   installed: boolean;
 }
 
@@ -157,9 +162,105 @@ export interface TtsConfiguration {
   lookAheadCount: number;
 }
 
+const KOKORO_MODEL_URL =
+  'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx';
+const KOKORO_TOKENIZER_URL =
+  'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/tokenizer.json';
+
 export const BUILTIN_ONNX_PACKS: OnnxVoicePack[] = [
   {
+    id: 'kokoro_es_ef_dora',
+    architecture: 'kokoro_82m',
+    name: 'Dora · Kokoro-82M Español HD',
+    engineLabel: 'Kokoro-82M Q8 · 24 kHz ONNX',
+    language: 'es-ES',
+    accent: 'Español Neutro',
+    gender: 'Femenina',
+    quality: 'Estudio · Ultra Natural',
+    sizeMb: 92,
+    license: 'Apache-2.0',
+    modelUrl: KOKORO_MODEL_URL,
+    configUrl: KOKORO_TOKENIZER_URL,
+    voiceUrl:
+      'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/ef_dora.bin',
+    sharedModelKey: 'kokoro_v1_0_q8',
+    installed: false,
+  },
+  {
+    id: 'kokoro_es_em_alex',
+    architecture: 'kokoro_82m',
+    name: 'Alex · Kokoro-82M Español HD',
+    engineLabel: 'Kokoro-82M Q8 · 24 kHz ONNX',
+    language: 'es-ES',
+    accent: 'Español Neutro',
+    gender: 'Masculina',
+    quality: 'Estudio · Profunda',
+    sizeMb: 92,
+    license: 'Apache-2.0',
+    modelUrl: KOKORO_MODEL_URL,
+    configUrl: KOKORO_TOKENIZER_URL,
+    voiceUrl:
+      'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/em_alex.bin',
+    sharedModelKey: 'kokoro_v1_0_q8',
+    installed: false,
+  },
+  {
+    id: 'kokoro_en_af_heart',
+    architecture: 'kokoro_82m',
+    name: 'Heart · Kokoro-82M English Studio',
+    engineLabel: 'Kokoro-82M Q8 · 24 kHz ONNX',
+    language: 'en-US',
+    accent: 'United States',
+    gender: 'Female',
+    quality: 'Frontier · Audiobook',
+    sizeMb: 92,
+    license: 'Apache-2.0',
+    modelUrl: KOKORO_MODEL_URL,
+    configUrl: KOKORO_TOKENIZER_URL,
+    voiceUrl:
+      'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/af_heart.bin',
+    sharedModelKey: 'kokoro_v1_0_q8',
+    installed: false,
+  },
+  {
+    id: 'kokoro_en_af_bella',
+    architecture: 'kokoro_82m',
+    name: 'Bella · Kokoro-82M Warm',
+    engineLabel: 'Kokoro-82M Q8 · 24 kHz ONNX',
+    language: 'en-US',
+    accent: 'United States',
+    gender: 'Female',
+    quality: 'Studio · Expressive',
+    sizeMb: 92,
+    license: 'Apache-2.0',
+    modelUrl: KOKORO_MODEL_URL,
+    configUrl: KOKORO_TOKENIZER_URL,
+    voiceUrl:
+      'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/af_bella.bin',
+    sharedModelKey: 'kokoro_v1_0_q8',
+    installed: false,
+  },
+  {
+    id: 'kokoro_en_bm_george',
+    architecture: 'kokoro_82m',
+    name: 'George · Kokoro-82M British',
+    engineLabel: 'Kokoro-82M Q8 · 24 kHz ONNX',
+    language: 'en-GB',
+    accent: 'United Kingdom',
+    gender: 'Male',
+    quality: 'Studio · Literary',
+    sizeMb: 92,
+    license: 'Apache-2.0',
+    modelUrl: KOKORO_MODEL_URL,
+    configUrl: KOKORO_TOKENIZER_URL,
+    voiceUrl:
+      'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices/bm_george.bin',
+    sharedModelKey: 'kokoro_v1_0_q8',
+    installed: false,
+  },
+  {
     id: 'piper_es_mx_claude',
+    architecture: 'piper_vits',
     name: 'Claudia · Español Latino HD',
     engineLabel: 'Piper VITS High · ONNX Runtime',
     language: 'es-MX',
@@ -174,6 +275,7 @@ export const BUILTIN_ONNX_PACKS: OnnxVoicePack[] = [
   },
   {
     id: 'piper_es_mx_ald',
+    architecture: 'piper_vits',
     name: 'Aldo · Español Latino',
     engineLabel: 'Piper VITS · ONNX Runtime',
     language: 'es-MX',
@@ -188,6 +290,7 @@ export const BUILTIN_ONNX_PACKS: OnnxVoicePack[] = [
   },
   {
     id: 'piper_es_es_davefx',
+    architecture: 'piper_vits',
     name: 'David · Español España',
     engineLabel: 'Piper VITS · ONNX Runtime',
     language: 'es-ES',
@@ -202,6 +305,7 @@ export const BUILTIN_ONNX_PACKS: OnnxVoicePack[] = [
   },
   {
     id: 'piper_es_ar_daniela',
+    architecture: 'piper_vits',
     name: 'Daniela · Español Río de la Plata',
     engineLabel: 'Piper VITS High · ONNX Runtime',
     language: 'es-AR',
@@ -216,6 +320,7 @@ export const BUILTIN_ONNX_PACKS: OnnxVoicePack[] = [
   },
   {
     id: 'piper_en_us_lessac',
+    architecture: 'piper_vits',
     name: 'Lessac · English US Studio',
     engineLabel: 'Piper VITS High · ONNX Runtime',
     language: 'en-US',
@@ -230,6 +335,7 @@ export const BUILTIN_ONNX_PACKS: OnnxVoicePack[] = [
   },
   {
     id: 'piper_en_gb_cori',
+    architecture: 'piper_vits',
     name: 'Cori · English UK Classic',
     engineLabel: 'Piper VITS High · ONNX Runtime',
     language: 'en-GB',
@@ -370,7 +476,7 @@ export const DEFAULT_ELEVENLABS_VOICES: VoiceProfile[] = [
 
 export const DEFAULT_TTS_CONFIG: TtsConfiguration = {
   activeProvider: 'local_onnx',
-  localOnnxPackId: 'piper_es_mx_claude',
+  localOnnxPackId: 'kokoro_es_ef_dora',
   systemVoiceEs: '',
   systemVoiceEn: '',
   elevenLabsApiKey: '',

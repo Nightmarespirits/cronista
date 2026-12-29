@@ -235,4 +235,84 @@ mod tests {
         manager.delete_pack("piper_es_mx_claude").unwrap();
         assert!(!manager.is_installed("piper_es_mx_claude"));
     }
+
+    #[test]
+    fn kokoro_82m_tokenizer_style_vector_and_shared_storage_work() {
+        use crate::tts::local_onnx::{
+            parse_kokoro_style_vector, parse_kokoro_vocab, OnnxArchitecture, OnnxModelManager,
+        };
+        use crate::tts::spanish_g2p::{encode_kokoro_phoneme_ids, spanish_to_ipa};
+
+        let tokenizer_json = r#"{
+            "model": {
+                "vocab": {
+                    "o": 57,
+                    "l": 54,
+                    "a": 43,
+                    " ": 16
+                }
+            }
+        }"#;
+        let vocab = parse_kokoro_vocab(tokenizer_json).unwrap();
+        let ids = encode_kokoro_phoneme_ids(&spanish_to_ipa("hola"), &vocab);
+        assert_eq!(ids, vec![0, 57, 54, 43, 0]);
+
+        // Build synthetic [4, 256] f32 little-endian voice.bin where row r has value r as f32
+        let mut voice_bytes = Vec::with_capacity(4 * 256 * 4);
+        for row in 0..4usize {
+            for _ in 0..256 {
+                voice_bytes.extend_from_slice(&(row as f32).to_le_bytes());
+            }
+        }
+        let style_row_2 = parse_kokoro_style_vector(&voice_bytes, 2).unwrap();
+        assert_eq!(style_row_2.len(), 256);
+        assert!((style_row_2[0] - 2.0).abs() < 1e-6);
+        // Out-of-bounds token length clamps to last available row
+        let style_clamped = parse_kokoro_style_vector(&voice_bytes, 999).unwrap();
+        assert!((style_clamped[0] - 3.0).abs() < 1e-6);
+
+        // Verify shared Kokoro base model deduplication and cleanup
+        let temp = tempfile::tempdir().unwrap();
+        let manager = OnnxModelManager::new(temp.path()).unwrap();
+        let packs = manager.list_packs();
+        assert!(packs
+            .iter()
+            .any(|p| p.id == "kokoro_es_ef_dora" && p.architecture == OnnxArchitecture::Kokoro82m));
+
+        let shared_model = manager.model_path("kokoro_es_ef_dora");
+        let shared_cfg = manager.config_path("kokoro_es_ef_dora");
+        assert_eq!(shared_model, manager.model_path("kokoro_es_em_alex"));
+
+        std::fs::create_dir_all(shared_model.parent().unwrap()).unwrap();
+        std::fs::write(&shared_model, b"kokoro-q8").unwrap();
+        std::fs::write(&shared_cfg, tokenizer_json).unwrap();
+
+        // Install Dora + Alex
+        for id in ["kokoro_es_ef_dora", "kokoro_es_em_alex"] {
+            std::fs::create_dir_all(manager.pack_dir(id)).unwrap();
+            std::fs::write(manager.voice_embedding_path(id), &voice_bytes).unwrap();
+        }
+        assert!(manager.is_installed("kokoro_es_ef_dora"));
+        assert!(manager.is_installed("kokoro_es_em_alex"));
+
+        // Uninstalled Kokoro voices now report 1 MB incremental size because base is shared
+        let heart = manager
+            .list_packs()
+            .into_iter()
+            .find(|p| p.id == "kokoro_en_af_heart")
+            .unwrap();
+        assert_eq!(heart.size_mb, 1);
+
+        // Deleting Dora preserves shared base because Alex is still installed
+        manager.delete_pack("kokoro_es_ef_dora").unwrap();
+        assert!(!manager.is_installed("kokoro_es_ef_dora"));
+        assert!(manager.is_installed("kokoro_es_em_alex"));
+        assert!(shared_model.is_file());
+
+        // Deleting the last Kokoro voice frees the shared 92 MB base too
+        manager.delete_pack("kokoro_es_em_alex").unwrap();
+        assert!(!manager.is_installed("kokoro_es_em_alex"));
+        assert!(!shared_model.exists());
+    }
 }
+

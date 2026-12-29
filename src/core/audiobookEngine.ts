@@ -13,11 +13,31 @@ import { getAllSentences } from './sampleBooks';
 type StateListener = (state: AudiobookPlaybackState) => void;
 type ProgressCallback = (bookId: string, chapterIndex: number, sentenceIndex: number) => void;
 
+interface CronistaAndroidAudioBridge {
+  isAvailable(): boolean;
+  updateSession(
+    title: string,
+    chapter: string,
+    author: string,
+    isPlaying: boolean,
+    speed: number,
+    positionMs: number,
+    durationMs: number,
+  ): void;
+  stopSession(): void;
+}
+
+declare global {
+  interface Window {
+    CronistaAndroidAudio?: CronistaAndroidAudioBridge;
+  }
+}
+
 /**
  * Look-ahead audiobook orchestrator powering Cronista's playback:
+ * - Drives native Rust ONNX Runtime (Kokoro-82M & Piper VITS) + ElevenLabs + OpenAI-compatible servers
  * - Drives Web Speech API (instant 0 MB offline) with real-time `onboundary` karaoke
- * - Drives Rust Tauri / HTTP providers (Kokoro-FastAPI, Qwen3-TTS, ElevenLabs `/with-timestamps`)
- *   with background look-ahead prefetching, zero-gap transitions, and Sleep Timer fade-out.
+ * - Syncs with Android `CronistaMediaService` (MediaSession + WakeLock) and OS Media Session API
  */
 export class AudiobookEngine {
   private listeners = new Set<StateListener>();
@@ -35,7 +55,7 @@ export class AudiobookEngine {
     prefetchedCount: 0,
     usedCache: false,
     hasNativeAlignment: false,
-    activeProviderLabel: 'Voz del Sistema (Gratis)',
+    activeProviderLabel: 'ONNX Local · Kokoro-82M',
     sleepTimerMode: 'off',
     sleepSecondsRemaining: null,
     errorMessage: null,
@@ -52,6 +72,7 @@ export class AudiobookEngine {
   private activeAudio: HTMLAudioElement | null = null;
   private activeObjectUrl: string | null = null;
   private sleepInterval: ReturnType<typeof setInterval> | null = null;
+  private lastNativeSyncKey = '';
 
   constructor(
     config: TtsConfiguration,
@@ -63,6 +84,101 @@ export class AudiobookEngine {
     this.onProgress = onProgress;
     this.state.speed = config.speechRate;
     this.state.activeProviderLabel = this.describeProvider();
+    this.registerMediaControls();
+  }
+
+  private registerMediaControls() {
+    if (typeof window === 'undefined') return;
+
+    window.addEventListener('cronista-media-action', (event) => {
+      const action = (event as CustomEvent<{ action?: string }>).detail?.action;
+      switch (action) {
+        case 'play':
+          if (!this.state.isPlaying) {
+            void this.playFromSentence(this.state.currentSentenceIndex);
+          }
+          break;
+        case 'pause':
+          this.pause();
+          break;
+        case 'next':
+          this.nextSentence();
+          break;
+        case 'previous':
+          this.previousSentence();
+          break;
+        case 'stop':
+          this.stop();
+          break;
+      }
+    });
+
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.setActionHandler('play', () => {
+          if (!this.state.isPlaying) {
+            void this.playFromSentence(this.state.currentSentenceIndex);
+          }
+        });
+        navigator.mediaSession.setActionHandler('pause', () => this.pause());
+        navigator.mediaSession.setActionHandler('nexttrack', () => this.nextSentence());
+        navigator.mediaSession.setActionHandler('previoustrack', () => this.previousSentence());
+        navigator.mediaSession.setActionHandler('seekforward', () => this.skipBySeconds(15));
+        navigator.mediaSession.setActionHandler('seekbackward', () => this.skipBySeconds(-15));
+        navigator.mediaSession.setActionHandler('stop', () => this.stop());
+      } catch {
+        // Some WebViews restrict certain mediaSession action names
+      }
+    }
+  }
+
+  private syncNativeMediaSession(forceStop = false) {
+    if (typeof window === 'undefined') return;
+
+    if (forceStop) {
+      this.lastNativeSyncKey = '';
+      try {
+        window.CronistaAndroidAudio?.stopSession();
+      } catch {
+        // Ignore bridge errors outside Android
+      }
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.playbackState = 'none';
+      }
+      return;
+    }
+
+    if (!this.currentBook) return;
+    const chapter =
+      this.currentBook.chapters[this.state.currentChapterIndex]?.title ?? 'Audiolibro';
+    const syncKey = `${this.currentBook.id}|${this.state.currentChapterIndex}|${this.state.isPlaying}|${this.state.speed}`;
+    if (syncKey === this.lastNativeSyncKey) return;
+    this.lastNativeSyncKey = syncKey;
+
+    try {
+      window.CronistaAndroidAudio?.updateSession(
+        this.currentBook.title,
+        chapter,
+        this.currentBook.author,
+        this.state.isPlaying,
+        this.state.speed,
+        this.state.positionMs,
+        this.state.durationMs,
+      );
+    } catch {
+      // Ignore bridge errors outside Android
+    }
+
+    if ('mediaSession' in navigator) {
+      if (typeof MediaMetadata !== 'undefined') {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: this.currentBook.title,
+          artist: this.currentBook.author,
+          album: chapter,
+        });
+      }
+      navigator.mediaSession.playbackState = this.state.isPlaying ? 'playing' : 'paused';
+    }
   }
 
   subscribe(listener: StateListener): () => void {
@@ -80,11 +196,19 @@ export class AudiobookEngine {
     for (const listener of this.listeners) {
       listener(this.state);
     }
+    if (
+      'isPlaying' in patch ||
+      'currentChapterIndex' in patch ||
+      'speed' in patch
+    ) {
+      this.syncNativeMediaSession(false);
+    }
   }
 
   updateConfig(config: TtsConfiguration, rules: NarrationRules) {
     const providerChanged =
       config.activeProvider !== this.config.activeProvider ||
+      config.localOnnxPackId !== this.config.localOnnxPackId ||
       config.elevenLabsVoiceId !== this.config.elevenLabsVoiceId ||
       config.genericVoiceEs !== this.config.genericVoiceEs ||
       config.genericVoiceEn !== this.config.genericVoiceEn ||
@@ -174,6 +298,7 @@ export class AudiobookEngine {
       activeCharEnd: -1,
       prefetchedCount: 0,
     });
+    this.syncNativeMediaSession(true);
   }
 
   nextSentence() {
@@ -572,8 +697,9 @@ export class AudiobookEngine {
     switch (this.config.activeProvider) {
       case 'eleven_labs':
         return this.config.elevenLabsVoiceId;
-      case 'openai_compatible':
       case 'local_onnx':
+        return this.config.localOnnxPackId || 'kokoro_es_ef_dora';
+      case 'openai_compatible':
         return isEn ? this.config.genericVoiceEn : this.config.genericVoiceEs;
       case 'system_native':
         return isEn ? this.config.systemVoiceEn : this.config.systemVoiceEs;
@@ -582,8 +708,14 @@ export class AudiobookEngine {
 
   private describeProvider(): string {
     switch (this.config.activeProvider) {
-      case 'local_onnx':
-        return `ONNX Local · ${this.config.localOnnxPackId.replace('piper_', '').replace(/_/g, ' ')}`;
+      case 'local_onnx': {
+        const packId = this.config.localOnnxPackId || 'kokoro_es_ef_dora';
+        if (packId.startsWith('kokoro_')) {
+          const short = packId.replace('kokoro_', '').replace(/_/g, ' ');
+          return `Kokoro-82M ONNX · ${short}`;
+        }
+        return `Piper VITS ONNX · ${packId.replace('piper_', '').replace(/_/g, ' ')}`;
+      }
       case 'system_native':
         return 'Voz del Sistema (Gratis · Offline)';
       case 'eleven_labs':
