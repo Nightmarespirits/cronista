@@ -119,8 +119,24 @@ export interface NarrationRules {
   customRules: PronunciationRule[];
 }
 
+export interface OnnxVoicePack {
+  id: string;
+  name: string;
+  engineLabel: string;
+  language: string;
+  accent: string;
+  gender: string;
+  quality: string;
+  sizeMb: number;
+  license: string;
+  modelUrl: string;
+  configUrl: string;
+  installed: boolean;
+}
+
 export interface TtsConfiguration {
   activeProvider: TtsProviderKind;
+  localOnnxPackId: string;
   systemVoiceEs: string;
   systemVoiceEn: string;
   elevenLabsApiKey: string;
@@ -140,6 +156,93 @@ export interface TtsConfiguration {
   enableAudioCache: boolean;
   lookAheadCount: number;
 }
+
+export const BUILTIN_ONNX_PACKS: OnnxVoicePack[] = [
+  {
+    id: 'piper_es_mx_claude',
+    name: 'Claudia · Español Latino HD',
+    engineLabel: 'Piper VITS High · ONNX Runtime',
+    language: 'es-MX',
+    accent: 'Latinoamérica (MX)',
+    gender: 'Femenina',
+    quality: 'Alta · Audiolibro',
+    sizeMb: 75,
+    license: 'MIT / Open Weights',
+    modelUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/claude/high/es_MX-claude-high.onnx',
+    configUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/claude/high/es_MX-claude-high.onnx.json',
+    installed: false,
+  },
+  {
+    id: 'piper_es_mx_ald',
+    name: 'Aldo · Español Latino',
+    engineLabel: 'Piper VITS · ONNX Runtime',
+    language: 'es-MX',
+    accent: 'Latinoamérica (MX)',
+    gender: 'Masculina',
+    quality: 'Media · Rápida',
+    sizeMb: 63,
+    license: 'MIT / Open Weights',
+    modelUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/ald/medium/es_MX-ald-medium.onnx',
+    configUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/ald/medium/es_MX-ald-medium.onnx.json',
+    installed: false,
+  },
+  {
+    id: 'piper_es_es_davefx',
+    name: 'David · Español España',
+    engineLabel: 'Piper VITS · ONNX Runtime',
+    language: 'es-ES',
+    accent: 'España',
+    gender: 'Masculina',
+    quality: 'Media · Clara',
+    sizeMb: 63,
+    license: 'MIT / Open Weights',
+    modelUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx',
+    configUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json',
+    installed: false,
+  },
+  {
+    id: 'piper_es_ar_daniela',
+    name: 'Daniela · Español Río de la Plata',
+    engineLabel: 'Piper VITS High · ONNX Runtime',
+    language: 'es-AR',
+    accent: 'Argentina / Cono Sur',
+    gender: 'Femenina',
+    quality: 'Alta · Natural',
+    sizeMb: 75,
+    license: 'MIT / Open Weights',
+    modelUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_AR/daniela/high/es_AR-daniela-high.onnx',
+    configUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_AR/daniela/high/es_AR-daniela-high.onnx.json',
+    installed: false,
+  },
+  {
+    id: 'piper_en_us_lessac',
+    name: 'Lessac · English US Studio',
+    engineLabel: 'Piper VITS High · ONNX Runtime',
+    language: 'en-US',
+    accent: 'United States',
+    gender: 'Female',
+    quality: 'High · Audiobook',
+    sizeMb: 75,
+    license: 'MIT / Open Weights',
+    modelUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high/en_US-lessac-high.onnx',
+    configUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high/en_US-lessac-high.onnx.json',
+    installed: false,
+  },
+  {
+    id: 'piper_en_gb_cori',
+    name: 'Cori · English UK Classic',
+    engineLabel: 'Piper VITS High · ONNX Runtime',
+    language: 'en-GB',
+    accent: 'United Kingdom',
+    gender: 'Female',
+    quality: 'High · Literary',
+    sizeMb: 75,
+    license: 'MIT / Open Weights',
+    modelUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/cori/high/en_GB-cori-high.onnx',
+    configUrl: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/cori/high/en_GB-cori-high.onnx.json',
+    installed: false,
+  },
+];
 
 export interface ReaderPreferences {
   themeMode: CronistaThemeMode;
@@ -266,7 +369,8 @@ export const DEFAULT_ELEVENLABS_VOICES: VoiceProfile[] = [
 ];
 
 export const DEFAULT_TTS_CONFIG: TtsConfiguration = {
-  activeProvider: 'system_native',
+  activeProvider: 'local_onnx',
+  localOnnxPackId: 'piper_es_mx_claude',
   systemVoiceEs: '',
   systemVoiceEn: '',
   elevenLabsApiKey: '',

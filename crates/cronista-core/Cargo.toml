@@ -9,6 +9,7 @@ description = "Core multi-format e-book/PDF audiobook cleaner, pluggable TTS pro
 base64 = "0.22"
 hex = "0.4"
 lopdf = "0.34"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs"] }
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 roxmltree = "0.20"

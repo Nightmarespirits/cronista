@@ -583,7 +583,7 @@ export class AudiobookEngine {
   private describeProvider(): string {
     switch (this.config.activeProvider) {
       case 'local_onnx':
-        return `Kokoro / ONNX Local (${this.config.genericModel})`;
+        return `ONNX Local · ${this.config.localOnnxPackId.replace('piper_', '').replace(/_/g, ' ')}`;
       case 'system_native':
         return 'Voz del Sistema (Gratis · Offline)';
       case 'eleven_labs':

@@ -6,13 +6,17 @@ use cronista_core::models::{
     VoiceProfile,
 };
 use cronista_core::tts::audio_cache::DiskAudioCache;
+use cronista_core::tts::local_onnx::{
+    builtin_onnx_catalog, OnnxModelManager, OnnxTtsEngine, OnnxVoicePack,
+};
 use cronista_core::tts::providers::{list_elevenlabs_voices, synthesize_with_cache};
 use cronista_core::tts::wav_encoder::concatenate_wav_chunks;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
 
 struct AppRuntime {
     cache: Mutex<Option<DiskAudioCache>>,
+    onnx: Mutex<Option<Arc<OnnxTtsEngine>>>,
 }
 
 #[tauri::command]
@@ -35,9 +39,57 @@ async fn synthesize_sentence(
     runtime: State<'_, AppRuntime>,
 ) -> Result<SynthesisPayload, String> {
     let cache_clone = runtime.cache.lock().ok().and_then(|g| g.clone());
-    synthesize_with_cache(&config, &request, cache_clone.as_ref())
+    let onnx_clone = runtime.onnx.lock().ok().and_then(|g| g.clone());
+    synthesize_with_cache(
+        &config,
+        &request,
+        cache_clone.as_ref(),
+        onnx_clone.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_onnx_voice_packs(runtime: State<'_, AppRuntime>) -> Vec<OnnxVoicePack> {
+    runtime
+        .onnx
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|e| e.manager().list_packs()))
+        .unwrap_or_else(builtin_onnx_catalog)
+}
+
+#[tauri::command]
+async fn download_onnx_voice_pack(
+    pack_id: String,
+    runtime: State<'_, AppRuntime>,
+) -> Result<OnnxVoicePack, String> {
+    let engine = runtime
+        .onnx
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or_else(|| "Gestor ONNX no disponible.".to_string())?;
+    engine
+        .manager()
+        .download_pack(&pack_id)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_onnx_voice_pack(pack_id: String, runtime: State<'_, AppRuntime>) -> Result<(), String> {
+    if let Ok(guard) = runtime.onnx.lock() {
+        if let Some(engine) = guard.as_ref() {
+            engine.evict_pack(&pack_id);
+            engine
+                .manager()
+                .delete_pack(&pack_id)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -99,8 +151,19 @@ pub fn run() {
                 .ok()
                 .map(|d| d.join("cronista_audio_cache"));
             let cache = cache_dir.and_then(|dir| DiskAudioCache::new(dir).ok());
+
+            let models_dir = app
+                .path()
+                .app_data_dir()
+                .ok()
+                .map(|d| d.join("cronista_onnx_models"));
+            let onnx = models_dir
+                .and_then(|dir| OnnxModelManager::new(dir).ok())
+                .map(OnnxTtsEngine::new);
+
             app.manage(AppRuntime {
                 cache: Mutex::new(cache),
+                onnx: Mutex::new(onnx),
             });
             Ok(())
         })
@@ -108,6 +171,9 @@ pub fn run() {
             import_document,
             normalize_sentence,
             synthesize_sentence,
+            list_onnx_voice_packs,
+            download_onnx_voice_pack,
+            delete_onnx_voice_pack,
             fetch_elevenlabs_voices,
             get_cache_stats,
             clear_audio_cache,

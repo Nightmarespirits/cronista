@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   Cpu,
   Database,
+  Download,
   Globe,
   Play,
   Plus,
@@ -14,6 +16,7 @@ import {
 import type {
   AudioCacheStats,
   NarrationRules,
+  OnnxVoicePack,
   TtsConfiguration,
   TtsProviderKind,
   VoiceProfile,
@@ -23,10 +26,13 @@ import { GENERIC_API_PRESETS } from '../types/cronista';
 interface VoiceStudioViewProps {
   config: TtsConfiguration;
   rules: NarrationRules;
+  onnxPacks: OnnxVoicePack[];
   elevenVoices: VoiceProfile[];
   cacheStats: AudioCacheStats;
   onUpdateConfig: (next: TtsConfiguration) => void;
   onUpdateRules: (next: NarrationRules) => void;
+  onDownloadOnnxPack: (packId: string) => Promise<void>;
+  onDeleteOnnxPack: (packId: string) => Promise<void>;
   onTestVoice: (lang: 'es' | 'en') => Promise<void>;
   onSyncElevenVoices: () => Promise<void>;
   onClearCache: () => Promise<void>;
@@ -40,31 +46,31 @@ const PROVIDERS: Array<{
   icon: typeof Cpu;
 }> = [
   {
-    kind: 'system_native',
-    title: 'Voz del Sistema',
-    badge: 'GRATIS · OFFLINE · 0 MB',
-    subtitle: 'Funciona al instante con voces ES/EN del dispositivo y karaoke nativo.',
-    icon: Volume2,
+    kind: 'local_onnx',
+    title: 'Motor ONNX Local (Rust)',
+    badge: 'OPEN SOURCE · OFFLINE · $0',
+    subtitle: 'Inferencia nativa en Rust (ort 2.0) con modelos Piper VITS ES/EN y G2P español integrado.',
+    icon: Cpu,
   },
   {
-    kind: 'local_onnx',
-    title: 'Motor Open Source Local',
-    badge: 'OPEN SOURCE · $0',
-    subtitle: 'Kokoro-82M / Qwen3-TTS / Piper vía servidor local o runtime Rust ONNX.',
-    icon: Cpu,
+    kind: 'system_native',
+    title: 'Voz del Sistema',
+    badge: 'GRATIS · 0 MB',
+    subtitle: 'Funciona al instante con las voces instaladas en el dispositivo y karaoke nativo.',
+    icon: Volume2,
   },
   {
     kind: 'eleven_labs',
     title: 'ElevenLabs Nativo',
     badge: 'OPCIONAL · ESTUDIO',
-    subtitle: 'Usa /with-timestamps y continuidad prosódica (previous_text / next_text).',
+    subtitle: 'Usa /with-timestamps y continuidad prosódica (previous_text / next_text) sin CORS.',
     icon: Sparkles,
   },
   {
     kind: 'openai_compatible',
     title: 'API Genérica Universal',
     badge: 'OPENAI-COMPATIBLE',
-    subtitle: 'Conecta cualquier proveedor futuro: OpenAI, DeepInfra, OpenRouter o self-hosted.',
+    subtitle: 'Conecta servidores open source (Kokoro-FastAPI, Qwen3-TTS) o APIs cloud (OpenAI, DeepInfra).',
     icon: Globe,
   },
 ];
@@ -72,16 +78,20 @@ const PROVIDERS: Array<{
 export function VoiceStudioView({
   config,
   rules,
+  onnxPacks,
   elevenVoices,
   cacheStats,
   onUpdateConfig,
   onUpdateRules,
+  onDownloadOnnxPack,
+  onDeleteOnnxPack,
   onTestVoice,
   onSyncElevenVoices,
   onClearCache,
 }: VoiceStudioViewProps) {
   const [testing, setTesting] = useState(false);
   const [syncingVoices, setSyncingVoices] = useState(false);
+  const [downloadingPackId, setDownloadingPackId] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [newPattern, setNewPattern] = useState('');
@@ -109,6 +119,18 @@ export function VoiceStudioView({
       setStatusError(e instanceof Error ? e.message : String(e));
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleDownloadPack = async (packId: string) => {
+    setDownloadingPackId(packId);
+    setStatusError(null);
+    try {
+      await onDownloadOnnxPack(packId);
+    } catch (e) {
+      setStatusError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDownloadingPackId(null);
     }
   };
 
@@ -146,7 +168,7 @@ export function VoiceStudioView({
         <div className="masthead-brand">
           <h1>Estudio de Voz</h1>
           <p className="masthead-subtitle">
-            Motores open source gratuitos por defecto · Conecta ElevenLabs o cualquier API cuando quieras.
+            ONNX Runtime nativo en Rust por defecto · Conecta ElevenLabs o cualquier API cuando quieras.
           </p>
         </div>
 
@@ -174,7 +196,7 @@ export function VoiceStudioView({
 
       {statusError && <div className="error-toast">{statusError}</div>}
 
-      {/* Provider Cards */}
+      {/* 2x2 Balanced Provider Cards */}
       <div className="studio-grid">
         {PROVIDERS.map((p) => {
           const Icon = p.icon;
@@ -182,6 +204,7 @@ export function VoiceStudioView({
           return (
             <button
               key={p.kind}
+              id={`provider-card-${p.kind}`}
               className={`provider-card ${active ? 'active' : ''}`}
               onClick={() => onUpdateConfig({ ...config, activeProvider: p.kind })}
             >
@@ -199,6 +222,111 @@ export function VoiceStudioView({
           );
         })}
       </div>
+
+      {/* Native Rust ONNX Voice Pack Manager */}
+      {config.activeProvider === 'local_onnx' && (
+        <div className="studio-panel">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
+            <div>
+              <h3 style={{ margin: '0 0 4px' }} className="font-serif-editorial">
+                Modelos Neuronales ONNX Offline (Rust `ort 2.0`)
+              </h3>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+                Descarga una voz abierta directamente desde Hugging Face al almacenamiento local. Sin API keys, 100% privada y sin costo por carácter.
+              </p>
+            </div>
+            <span className="provider-badge">G2P Español Puro en Rust</span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 10 }}>
+            {onnxPacks.map((pack) => {
+              const isSelected = config.localOnnxPackId === pack.id;
+              const isDownloading = downloadingPackId === pack.id;
+              return (
+                <div
+                  key={pack.id}
+                  style={{
+                    padding: 14,
+                    borderRadius: 15,
+                    background: isSelected ? 'var(--accent-soft)' : 'var(--canvas)',
+                    border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--hairline)'}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--ink)' }}>
+                        {pack.name}
+                      </span>
+                      <span className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--ink-subtle)' }}>
+                        {pack.language} · {pack.sizeMb} MB
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)', marginTop: 4 }}>
+                      {pack.accent} · {pack.gender} · {pack.quality}
+                    </div>
+                    <div className="font-mono" style={{ fontSize: '0.67rem', color: 'var(--ink-subtle)', marginTop: 4 }}>
+                      {pack.engineLabel} · {pack.license}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {pack.installed ? (
+                      <>
+                        <button
+                          className={`btn ${isSelected ? 'btn-primary' : 'btn-ink'}`}
+                          style={{ flex: 1, padding: '7px 12px', fontSize: '0.8rem' }}
+                          onClick={() =>
+                            onUpdateConfig({
+                              ...config,
+                              activeProvider: 'local_onnx',
+                              localOnnxPackId: pack.id,
+                            })
+                          }
+                        >
+                          <CheckCircle2 size={14} />
+                          {isSelected ? 'Voz activa' : 'Usar voz'}
+                        </button>
+                        <button
+                          className="btn-icon"
+                          aria-label={`Eliminar ${pack.name}`}
+                          style={{ width: 34, height: 34 }}
+                          onClick={() => void onDeleteOnnxPack(pack.id)}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          className="btn btn-secondary"
+                          style={{ flex: 1, padding: '7px 12px', fontSize: '0.8rem' }}
+                          disabled={downloadingPackId !== null}
+                          onClick={() => void handleDownloadPack(pack.id)}
+                        >
+                          <Download size={14} />
+                          {isDownloading ? 'Descargando...' : `Descargar (${pack.sizeMb} MB)`}
+                        </button>
+                        <button
+                          className={`chip ${isSelected ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateConfig({ ...config, localOnnxPackId: pack.id })
+                          }
+                        >
+                          {isSelected ? 'Seleccionada' : 'Elegir'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* System Voices Configuration */}
       {config.activeProvider === 'system_native' && (
@@ -379,15 +507,14 @@ export function VoiceStudioView({
         </div>
       )}
 
-      {/* Local Open-Source / Generic OpenAI-Compatible Panel */}
-      {(config.activeProvider === 'openai_compatible' ||
-        config.activeProvider === 'local_onnx') && (
+      {/* Generic OpenAI-Compatible Panel */}
+      {config.activeProvider === 'openai_compatible' && (
         <div className="studio-panel">
           <h3 style={{ margin: '0 0 4px' }} className="font-serif-editorial">
-            Conector Universal Open Source / OpenAI-Compatible
+            Conector Universal OpenAI-Compatible
           </h3>
           <p style={{ margin: '0 0 14px', fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
-            Elige un preset open source gratuito (Kokoro-FastAPI, Qwen3-TTS) o apunta a cualquier proveedor cloud compatible con <code>/v1/audio/speech</code>.
+            Elige un preset open source auto-alojado (Kokoro-FastAPI, Qwen3-TTS) o apunta a cualquier proveedor cloud compatible con <code>/v1/audio/speech</code>.
           </p>
 
           <div className="filter-row" style={{ marginBottom: 14 }}>
@@ -587,6 +714,7 @@ export function VoiceStudioView({
               </label>
               <button
                 className="btn-icon"
+                aria-label="Eliminar regla"
                 style={{ width: 30, height: 30 }}
                 onClick={() =>
                   onUpdateRules({

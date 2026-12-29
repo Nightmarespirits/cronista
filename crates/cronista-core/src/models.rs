@@ -220,10 +220,16 @@ impl Default for NarrationRules {
     }
 }
 
+fn default_onnx_pack_id() -> String {
+    "piper_es_mx_claude".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsConfiguration {
     pub active_provider: TtsProviderKind,
+    #[serde(default = "default_onnx_pack_id")]
+    pub local_onnx_pack_id: String,
     pub eleven_labs_api_key: String,
     pub eleven_labs_model_id: String,
     pub eleven_labs_voice_id: String,

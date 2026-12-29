@@ -21,7 +21,9 @@ cronista/
 │           │   ├── sentence_splitter.rs # Divisor ES/EN con abreviaturas y detección de diálogos
 │           │   └── text_normalizer.rs   # Diccionario Regex, salto de citas [1] y URLs
 │           └── tts/
-│               ├── providers.rs         # Router HTTP sin CORS: ElevenLabs (/with-timestamps + prosodia) y API Genérica OpenAI-compatible
+│               ├── local_onnx.rs        # Motor ONNX Runtime nativo (ort 2.0) + gestor de modelos Piper VITS ES/EN offline
+│               ├── spanish_g2p.rs       # Conversor IPA Español/Inglés puro en Rust (0 dependencias externas / sin espeak-ng)
+│               ├── providers.rs         # Router HTTP sin CORS: ONNX Local, ElevenLabs (/with-timestamps + prosodia) y API Genérica
 │               ├── audio_cache.rs       # Caché SHA-256 en disco (reutiliza audio y ahorra créditos API)
 │               ├── word_aligner.rs      # Alineación exacta carácter->palabra y estimador silábico-prosódico
 │               └── wav_encoder.rs       # Codificador WAV PCM 16-bit y concatenador de capítulos
@@ -35,7 +37,8 @@ cronista/
 
 ## Capacidades Clave
 
-- **Open Source por defecto (\$0)** + **Extensible a cualquier proveedor**:
+- **ONNX Open Source Nativo por Defecto (\$0 · 100% Offline)** + **Extensible a cualquier proveedor**:
+  - **Motor ONNX Local en Rust (`ort 2.0`)**: ejecuta modelos neuronales abiertos **Piper VITS** en Español (`es-MX` Claudia HD / Aldo, `es-ES` David, `es-AR` Daniela) e Inglés (`en-US` Lessac, `en-GB` Cori) directamente en CPU con un conversor **G2P IPA en Rust puro** (sin necesidad de `espeak-ng`) y descarga directa desde Hugging Face.
   - **Voz del Sistema** instantánea offline en Español e Inglés con karaoke nativo.
   - **Conector Universal OpenAI-Compatible** desde Rust (sin CORS) con presets de 1 toque para **Kokoro-FastAPI (ES/EN)**, **Qwen3-TTS**, **OpenAI TTS** y **DeepInfra**.
   - **ElevenLabs Nativo** usando `/v1/text-to-speech/{voice_id}/with-timestamps` + continuidad prosódica (`previous_text` / `next_text`) y sincronización de voces de cuenta.

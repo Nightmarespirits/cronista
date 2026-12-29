@@ -5,13 +5,14 @@ import type {
   AudioCacheStats,
   Book,
   NarrationRules,
+  OnnxVoicePack,
   SynthesisPayload,
   SynthesisRequest,
   TtsConfiguration,
   VoiceProfile,
   WordBoundary,
 } from '../types/cronista';
-import { DEFAULT_ELEVENLABS_VOICES } from '../types/cronista';
+import { BUILTIN_ONNX_PACKS, DEFAULT_ELEVENLABS_VOICES } from '../types/cronista';
 import { buildChaptersFromRaw } from './sampleBooks';
 
 /** Returns true when executing inside the native Tauri v2 runtime (Android/iOS/Desktop). */
@@ -30,7 +31,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
 
 /**
  * Dual-runtime bridge:
- * - Inside Tauri v2: executes natively in Rust (`cronista-core`) with zero CORS and disk SHA-256 cache.
+ * - Inside Tauri v2: executes natively in Rust (`cronista-core` + `ort` ONNX Runtime) with zero CORS and disk SHA-256 cache.
  * - Inside standalone Web browser: provides clean TypeScript fallbacks so previewing and testing always work.
  */
 export const cronistaBridge = {
@@ -62,7 +63,34 @@ export const cronistaBridge = {
     if (isTauriRuntime()) {
       return invoke<SynthesisPayload>('synthesize_sentence', { config, request });
     }
+    if (config.activeProvider === 'local_onnx') {
+      throw new Error(
+        'La inferencia ONNX nativa (Rust ort) corre dentro de la app Tauri (Android/Desktop). En vista Web usa "Voz del Sistema", ElevenLabs o API Genérica.',
+      );
+    }
     return synthesizeInBrowser(config, request);
+  },
+
+  async listOnnxVoicePacks(): Promise<OnnxVoicePack[]> {
+    if (isTauriRuntime()) {
+      return invoke<OnnxVoicePack[]>('list_onnx_voice_packs');
+    }
+    return BUILTIN_ONNX_PACKS;
+  },
+
+  async downloadOnnxVoicePack(packId: string): Promise<OnnxVoicePack> {
+    if (isTauriRuntime()) {
+      return invoke<OnnxVoicePack>('download_onnx_voice_pack', { packId });
+    }
+    throw new Error(
+      'La descarga directa de modelos .onnx a disco está disponible en la app nativa Tauri v2 (Android / Desktop).',
+    );
+  },
+
+  async deleteOnnxVoicePack(packId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_onnx_voice_pack', { packId });
+    }
   },
 
   async fetchElevenLabsVoices(apiKey: string): Promise<VoiceProfile[]> {

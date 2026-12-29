@@ -194,4 +194,45 @@ mod tests {
         assert_eq!(hit.duration_ms, 100);
         assert_eq!(cache.stats().entry_count, 1);
     }
+
+    #[test]
+    fn spanish_g2p_and_onnx_model_manager_work_offline() {
+        use crate::tts::local_onnx::OnnxModelManager;
+        use crate::tts::spanish_g2p::{encode_piper_phoneme_ids, spanish_to_ipa};
+        use std::collections::HashMap;
+
+        let ipa = spanish_to_ipa("¡Hola, señor cronista! El río corre rápido.");
+        assert!(ipa.contains(&"ɲ".to_string())); // ñ -> ɲ
+        assert!(ipa.contains(&"ˈ".to_string())); // stressed í / á
+        assert!(ipa.contains(&"r".to_string())); // rr / initial r -> trilled r
+        assert!(!ipa.contains(&"h".to_string())); // silent h
+
+        let mut map = HashMap::new();
+        map.insert("_".to_string(), vec![0]);
+        map.insert("^".to_string(), vec![1]);
+        map.insert("$".to_string(), vec![2]);
+        map.insert("o".to_string(), vec![10]);
+        map.insert("l".to_string(), vec![11]);
+        map.insert("a".to_string(), vec![12]);
+
+        let ids = encode_piper_phoneme_ids(&spanish_to_ipa("hola"), &map);
+        assert_eq!(ids, vec![1, 0, 10, 0, 11, 0, 12, 0, 2]);
+
+        let temp = tempfile::tempdir().unwrap();
+        let manager = OnnxModelManager::new(temp.path()).unwrap();
+        let packs = manager.list_packs();
+        assert!(packs.len() >= 6);
+        assert!(packs.iter().any(|p| p.id == "piper_es_mx_claude"));
+        assert!(packs.iter().all(|p| !p.installed));
+
+        // Simulate installed pack files on disk
+        let dir = manager.pack_dir("piper_es_mx_claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(manager.model_path("piper_es_mx_claude"), b"onnx").unwrap();
+        std::fs::write(manager.config_path("piper_es_mx_claude"), b"{}").unwrap();
+        assert!(manager.is_installed("piper_es_mx_claude"));
+
+        manager.delete_pack("piper_es_mx_claude").unwrap();
+        assert!(!manager.is_installed("piper_es_mx_claude"));
+    }
 }

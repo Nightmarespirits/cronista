@@ -9,12 +9,14 @@ use crate::models::{
 };
 
 use super::audio_cache::DiskAudioCache;
+use super::local_onnx::OnnxTtsEngine;
 use super::wav_encoder::parse_wav_duration_ms;
 use super::word_aligner::{estimate_word_boundaries, from_elevenlabs_alignment};
 
 const ELEVENLABS_BASE: &str = "https://api.elevenlabs.io/v1";
 
 /// Unified Rust synthesis router supporting:
+/// - Native offline ONNX Runtime (`ort 2.0`) for open-source Piper VITS models (zero API cost)
 /// - ElevenLabs native `/with-timestamps` + `previous_text`/`next_text` prosody continuity
 /// - Generic OpenAI-compatible servers (`Kokoro-FastAPI`, `Qwen3-TTS`, `Chatterbox`, `OpenAI`, `DeepInfra`, etc.)
 /// - Transparent SHA-256 disk cache lookup & write-through
@@ -22,6 +24,7 @@ pub async fn synthesize_with_cache(
     config: &TtsConfiguration,
     request: &SynthesisRequest,
     cache: Option<&DiskAudioCache>,
+    onnx_engine: Option<&OnnxTtsEngine>,
 ) -> Result<SynthesisPayload, CoreError> {
     let namespace = build_cache_namespace(config, request);
     let cache_key = DiskAudioCache::compute_key(&namespace, &request.text);
@@ -35,8 +38,20 @@ pub async fn synthesize_with_cache(
     }
 
     let (audio_bytes, payload) = match config.active_provider {
+        TtsProviderKind::LocalOnnx => {
+            let engine = onnx_engine.ok_or_else(|| CoreError::TtsProvider {
+                status: 500,
+                message: "Motor ONNX local no inicializado en este entorno.".into(),
+            })?;
+            let pack_id = if config.local_onnx_pack_id.trim().is_empty() {
+                "piper_es_mx_claude"
+            } else {
+                config.local_onnx_pack_id.trim()
+            };
+            engine.synthesize(pack_id, request)?
+        }
         TtsProviderKind::ElevenLabs => synthesize_elevenlabs(config, request).await?,
-        TtsProviderKind::OpenaiCompatible | TtsProviderKind::LocalOnnx => {
+        TtsProviderKind::OpenaiCompatible => {
             synthesize_openai_compatible(config, request).await?
         }
         TtsProviderKind::SystemNative => {
@@ -58,6 +73,10 @@ pub async fn synthesize_with_cache(
 
 fn build_cache_namespace(config: &TtsConfiguration, req: &SynthesisRequest) -> String {
     match config.active_provider {
+        TtsProviderKind::LocalOnnx => format!(
+            "local_onnx::{}::{}",
+            config.local_onnx_pack_id, req.language
+        ),
         TtsProviderKind::ElevenLabs => format!(
             "elevenlabs::{}::{}::{:.2}::{:.2}",
             config.eleven_labs_model_id,
@@ -65,7 +84,7 @@ fn build_cache_namespace(config: &TtsConfiguration, req: &SynthesisRequest) -> S
             config.eleven_labs_stability,
             config.eleven_labs_style
         ),
-        TtsProviderKind::OpenaiCompatible | TtsProviderKind::LocalOnnx => format!(
+        TtsProviderKind::OpenaiCompatible => format!(
             "openai_compat::{}::{}::{}::{}",
             config.generic_base_url.trim_end_matches('/'),
             config.generic_model,
