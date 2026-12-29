@@ -1,0 +1,21 @@
+[package]
+name = "cronista-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri v2 mobile & desktop shell for Cronista."
+
+[lib]
+name = "cronista_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+cronista-core = { path = "../crates/cronista-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["sync", "fs"] }

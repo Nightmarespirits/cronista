@@ -1,0 +1,628 @@
+import { useEffect, useState } from 'react';
+import {
+  Cpu,
+  Database,
+  Globe,
+  Play,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
+
+import type {
+  AudioCacheStats,
+  NarrationRules,
+  TtsConfiguration,
+  TtsProviderKind,
+  VoiceProfile,
+} from '../types/cronista';
+import { GENERIC_API_PRESETS } from '../types/cronista';
+
+interface VoiceStudioViewProps {
+  config: TtsConfiguration;
+  rules: NarrationRules;
+  elevenVoices: VoiceProfile[];
+  cacheStats: AudioCacheStats;
+  onUpdateConfig: (next: TtsConfiguration) => void;
+  onUpdateRules: (next: NarrationRules) => void;
+  onTestVoice: (lang: 'es' | 'en') => Promise<void>;
+  onSyncElevenVoices: () => Promise<void>;
+  onClearCache: () => Promise<void>;
+}
+
+const PROVIDERS: Array<{
+  kind: TtsProviderKind;
+  title: string;
+  badge: string;
+  subtitle: string;
+  icon: typeof Cpu;
+}> = [
+  {
+    kind: 'system_native',
+    title: 'Voz del Sistema',
+    badge: 'GRATIS · OFFLINE · 0 MB',
+    subtitle: 'Funciona al instante con voces ES/EN del dispositivo y karaoke nativo.',
+    icon: Volume2,
+  },
+  {
+    kind: 'local_onnx',
+    title: 'Motor Open Source Local',
+    badge: 'OPEN SOURCE · $0',
+    subtitle: 'Kokoro-82M / Qwen3-TTS / Piper vía servidor local o runtime Rust ONNX.',
+    icon: Cpu,
+  },
+  {
+    kind: 'eleven_labs',
+    title: 'ElevenLabs Nativo',
+    badge: 'OPCIONAL · ESTUDIO',
+    subtitle: 'Usa /with-timestamps y continuidad prosódica (previous_text / next_text).',
+    icon: Sparkles,
+  },
+  {
+    kind: 'openai_compatible',
+    title: 'API Genérica Universal',
+    badge: 'OPENAI-COMPATIBLE',
+    subtitle: 'Conecta cualquier proveedor futuro: OpenAI, DeepInfra, OpenRouter o self-hosted.',
+    icon: Globe,
+  },
+];
+
+export function VoiceStudioView({
+  config,
+  rules,
+  elevenVoices,
+  cacheStats,
+  onUpdateConfig,
+  onUpdateRules,
+  onTestVoice,
+  onSyncElevenVoices,
+  onClearCache,
+}: VoiceStudioViewProps) {
+  const [testing, setTesting] = useState(false);
+  const [syncingVoices, setSyncingVoices] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [newPattern, setNewPattern] = useState('');
+  const [newReplacement, setNewReplacement] = useState('');
+  const [newIsRegex, setNewIsRegex] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const load = () => {
+      const voices = window.speechSynthesis
+        .getVoices()
+        .filter((v) => v.lang.toLowerCase().startsWith('es') || v.lang.toLowerCase().startsWith('en'));
+      setSystemVoices(voices);
+    };
+    load();
+    window.speechSynthesis.onvoiceschanged = load;
+  }, []);
+
+  const handleTest = async (lang: 'es' | 'en') => {
+    setTesting(true);
+    setStatusError(null);
+    try {
+      await onTestVoice(lang);
+    } catch (e) {
+      setStatusError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const addPronunciationRule = () => {
+    if (!newPattern.trim()) return;
+    onUpdateRules({
+      ...rules,
+      customRules: [
+        {
+          id: `rule_${Date.now()}`,
+          pattern: newPattern.trim(),
+          replacement: newReplacement.trim(),
+          isRegex: newIsRegex,
+          caseSensitive: false,
+          enabled: true,
+        },
+        ...rules.customRules,
+      ],
+    });
+    setNewPattern('');
+    setNewReplacement('');
+    setNewIsRegex(false);
+  };
+
+  const formatBytes = (b: number) =>
+    b < 1024
+      ? `${b} B`
+      : b < 1024 * 1024
+        ? `${(b / 1024).toFixed(1)} KB`
+        : `${(b / (1024 * 1024)).toFixed(1)} MB`;
+
+  return (
+    <section aria-label="Estudio de Voz">
+      <header className="masthead">
+        <div className="masthead-brand">
+          <h1>Estudio de Voz</h1>
+          <p className="masthead-subtitle">
+            Motores open source gratuitos por defecto · Conecta ElevenLabs o cualquier API cuando quieras.
+          </p>
+        </div>
+
+        <div className="masthead-actions">
+          <button
+            id="test-voice-es-btn"
+            className="btn btn-primary"
+            disabled={testing}
+            onClick={() => void handleTest('es')}
+          >
+            <Play size={16} />
+            Probar Español
+          </button>
+          <button
+            id="test-voice-en-btn"
+            className="btn btn-secondary"
+            disabled={testing}
+            onClick={() => void handleTest('en')}
+          >
+            <Play size={16} />
+            Test English
+          </button>
+        </div>
+      </header>
+
+      {statusError && <div className="error-toast">{statusError}</div>}
+
+      {/* Provider Cards */}
+      <div className="studio-grid">
+        {PROVIDERS.map((p) => {
+          const Icon = p.icon;
+          const active = config.activeProvider === p.kind;
+          return (
+            <button
+              key={p.kind}
+              className={`provider-card ${active ? 'active' : ''}`}
+              onClick={() => onUpdateConfig({ ...config, activeProvider: p.kind })}
+            >
+              <div className="provider-card-top">
+                <Icon size={20} color={active ? 'var(--accent)' : 'var(--ink-muted)'} />
+                <span className="provider-badge">{p.badge}</span>
+              </div>
+              <div style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--ink)' }}>
+                {p.title}
+              </div>
+              <p style={{ margin: '5px 0 0', fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+                {p.subtitle}
+              </p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* System Voices Configuration */}
+      {config.activeProvider === 'system_native' && (
+        <div className="studio-panel">
+          <h3 style={{ margin: '0 0 4px' }} className="font-serif-editorial">
+            Voces del Sistema (Español e Inglés)
+          </h3>
+          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+            Reproducción inmediata sin servidores ni claves API, con sincronización palabra por palabra.
+          </p>
+          <div className="field-grid">
+            <label className="field-label">
+              Voz en Español
+              <select
+                className="field-input"
+                value={config.systemVoiceEs}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, systemVoiceEs: e.target.value })
+                }
+              >
+                <option value="">Predeterminada (es-ES)</option>
+                {systemVoices
+                  .filter((v) => v.lang.toLowerCase().startsWith('es'))
+                  .map((v) => (
+                    <option key={v.name} value={v.name}>
+                      {v.name} ({v.lang})
+                    </option>
+                  ))}
+              </select>
+            </label>
+
+            <label className="field-label">
+              English Voice
+              <select
+                className="field-input"
+                value={config.systemVoiceEn}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, systemVoiceEn: e.target.value })
+                }
+              >
+                <option value="">Default (en-US)</option>
+                {systemVoices
+                  .filter((v) => v.lang.toLowerCase().startsWith('en'))
+                  .map((v) => (
+                    <option key={v.name} value={v.name}>
+                      {v.name} ({v.lang})
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* ElevenLabs Native Configuration */}
+      {config.activeProvider === 'eleven_labs' && (
+        <div className="studio-panel">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <h3 style={{ margin: '0 0 4px' }} className="font-serif-editorial">
+                Conexión Nativa ElevenLabs
+              </h3>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+                Ejecutado directo desde Rust en Tauri (sin CORS) con <code>/with-timestamps</code> y contexto entre oraciones.
+              </p>
+            </div>
+            <button
+              className="btn btn-secondary"
+              disabled={syncingVoices}
+              onClick={async () => {
+                setSyncingVoices(true);
+                try {
+                  await onSyncElevenVoices();
+                } finally {
+                  setSyncingVoices(false);
+                }
+              }}
+            >
+              <RefreshCw size={15} />
+              Sincronizar mis voces
+            </button>
+          </div>
+
+          <div className="field-grid">
+            <label className="field-label">
+              API Key de ElevenLabs
+              <input
+                type="password"
+                className="field-input"
+                placeholder="sk_..."
+                value={config.elevenLabsApiKey}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, elevenLabsApiKey: e.target.value })
+                }
+              />
+            </label>
+
+            <label className="field-label">
+              Modelo
+              <select
+                className="field-input"
+                value={config.elevenLabsModelId}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, elevenLabsModelId: e.target.value })
+                }
+              >
+                <option value="eleven_multilingual_v2">
+                  Eleven Multilingual v2 (Audiolibros ES/EN)
+                </option>
+                <option value="eleven_flash_v2_5">
+                  Eleven Flash v2.5 (50% menos créditos · Baja latencia)
+                </option>
+                <option value="eleven_v3">
+                  Eleven v3 (Expresividad cinematográfica)
+                </option>
+              </select>
+            </label>
+
+            <label className="field-label">
+              Voz de Narración
+              <select
+                className="field-input"
+                value={config.elevenLabsVoiceId}
+                onChange={(e) => {
+                  const chosen = elevenVoices.find((v) => v.id === e.target.value);
+                  onUpdateConfig({
+                    ...config,
+                    elevenLabsVoiceId: e.target.value,
+                    elevenLabsVoiceName: chosen?.name ?? e.target.value,
+                  });
+                }}
+              >
+                {elevenVoices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="field-grid" style={{ marginTop: 14 }}>
+            <label className="field-label">
+              Estabilidad ({config.elevenLabsStability.toFixed(2)})
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={config.elevenLabsStability}
+                onChange={(e) =>
+                  onUpdateConfig({
+                    ...config,
+                    elevenLabsStability: Number(e.target.value),
+                  })
+                }
+                style={{ accentColor: 'var(--accent)' }}
+              />
+            </label>
+            <label className="field-label">
+              Expresividad ({config.elevenLabsStyle.toFixed(2)})
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={config.elevenLabsStyle}
+                onChange={(e) =>
+                  onUpdateConfig({
+                    ...config,
+                    elevenLabsStyle: Number(e.target.value),
+                  })
+                }
+                style={{ accentColor: 'var(--accent)' }}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Local Open-Source / Generic OpenAI-Compatible Panel */}
+      {(config.activeProvider === 'openai_compatible' ||
+        config.activeProvider === 'local_onnx') && (
+        <div className="studio-panel">
+          <h3 style={{ margin: '0 0 4px' }} className="font-serif-editorial">
+            Conector Universal Open Source / OpenAI-Compatible
+          </h3>
+          <p style={{ margin: '0 0 14px', fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+            Elige un preset open source gratuito (Kokoro-FastAPI, Qwen3-TTS) o apunta a cualquier proveedor cloud compatible con <code>/v1/audio/speech</code>.
+          </p>
+
+          <div className="filter-row" style={{ marginBottom: 14 }}>
+            {GENERIC_API_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                className="chip"
+                onClick={() =>
+                  onUpdateConfig({
+                    ...config,
+                    genericBaseUrl: preset.baseUrl,
+                    genericModel: preset.model,
+                    genericVoiceEs: preset.defaultVoiceEs,
+                    genericVoiceEn: preset.defaultVoiceEn,
+                  })
+                }
+              >
+                {preset.name}
+              </button>
+            ))}
+          </div>
+
+          <div className="field-grid">
+            <label className="field-label">
+              Base URL
+              <input
+                className="field-input"
+                value={config.genericBaseUrl}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, genericBaseUrl: e.target.value })
+                }
+                placeholder="http://localhost:8880/v1"
+              />
+            </label>
+            <label className="field-label">
+              API Key (opcional para servidores locales)
+              <input
+                type="password"
+                className="field-input"
+                value={config.genericApiKey}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, genericApiKey: e.target.value })
+                }
+              />
+            </label>
+            <label className="field-label">
+              Modelo
+              <input
+                className="field-input"
+                value={config.genericModel}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, genericModel: e.target.value })
+                }
+                placeholder="kokoro"
+              />
+            </label>
+            <label className="field-label">
+              Voz Español
+              <input
+                className="field-input"
+                value={config.genericVoiceEs}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, genericVoiceEs: e.target.value })
+                }
+                placeholder="ef_dora"
+              />
+            </label>
+            <label className="field-label">
+              English Voice
+              <input
+                className="field-input"
+                value={config.genericVoiceEn}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, genericVoiceEn: e.target.value })
+                }
+                placeholder="af_heart"
+              />
+            </label>
+            <label className="field-label">
+              Formato de audio
+              <select
+                className="field-input"
+                value={config.genericResponseFormat}
+                onChange={(e) =>
+                  onUpdateConfig({
+                    ...config,
+                    genericResponseFormat: e.target.value as 'mp3' | 'wav',
+                  })
+                }
+              >
+                <option value="mp3">MP3 (Ligero)</option>
+                <option value="wav">WAV (Sin pérdida · Exportable)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Pronunciation & Cleaning Rules */}
+      <div className="studio-panel">
+        <h3 style={{ margin: '0 0 8px' }} className="font-serif-editorial">
+          Limpieza Audiolibro y Diccionario Regex
+        </h3>
+
+        <div className="toggle-row">
+          <span>Omitir citas y notas bibliográficas [1]</span>
+          <input
+            type="checkbox"
+            checked={rules.skipBracketCitations}
+            onChange={(e) =>
+              onUpdateRules({ ...rules, skipBracketCitations: e.target.checked })
+            }
+          />
+        </div>
+        <div className="toggle-row">
+          <span>Omitir enlaces (URLs)</span>
+          <input
+            type="checkbox"
+            checked={rules.skipUrls}
+            onChange={(e) => onUpdateRules({ ...rules, skipUrls: e.target.checked })}
+          />
+        </div>
+        <div className="toggle-row">
+          <span>Expandir abreviaturas (Dr., Sr., Cap.)</span>
+          <input
+            type="checkbox"
+            checked={rules.expandCommonAbbreviations}
+            onChange={(e) =>
+              onUpdateRules({ ...rules, expandCommonAbbreviations: e.target.checked })
+            }
+          />
+        </div>
+
+        <div className="field-grid" style={{ marginTop: 14, alignItems: 'end' }}>
+          <label className="field-label">
+            Patrón o palabra
+            <input
+              className="field-input"
+              value={newPattern}
+              onChange={(e) => setNewPattern(e.target.value)}
+              placeholder="Ej. Cap\. (\d+)"
+            />
+          </label>
+          <label className="field-label">
+            Pronunciar como
+            <input
+              className="field-input"
+              value={newReplacement}
+              onChange={(e) => setNewReplacement(e.target.value)}
+              placeholder="Ej. Capítulo $1"
+            />
+          </label>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <button
+              className={`chip ${newIsRegex ? 'active' : ''}`}
+              onClick={() => setNewIsRegex(!newIsRegex)}
+            >
+              Regex
+            </button>
+            <button className="btn btn-primary" onClick={addPronunciationRule}>
+              <Plus size={15} /> Agregar
+            </button>
+          </div>
+        </div>
+
+        <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {rules.customRules.map((r) => (
+            <div
+              key={r.id}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '8px 12px',
+                borderRadius: 12,
+                background: 'var(--canvas)',
+                border: '1px solid var(--hairline)',
+              }}
+            >
+              <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={r.enabled}
+                  onChange={() =>
+                    onUpdateRules({
+                      ...rules,
+                      customRules: rules.customRules.map((item) =>
+                        item.id === r.id ? { ...item, enabled: !item.enabled } : item,
+                      ),
+                    })
+                  }
+                />
+                <span className="font-mono" style={{ fontSize: '0.8rem' }}>
+                  {r.pattern} → {r.replacement}
+                </span>
+              </label>
+              <button
+                className="btn-icon"
+                style={{ width: 30, height: 30 }}
+                onClick={() =>
+                  onUpdateRules({
+                    ...rules,
+                    customRules: rules.customRules.filter((item) => item.id !== r.id),
+                  })
+                }
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Audio Cache Card */}
+      <div className="studio-panel">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <h3 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8 }} className="font-serif-editorial">
+              <Database size={18} color="var(--accent)" />
+              Caché SHA-256 en Disco (Rust)
+            </h3>
+            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+              {cacheStats.entryCount} fragmentos guardados · {formatBytes(cacheStats.totalBytes)} · Ahorra créditos al volver a escuchar.
+            </p>
+          </div>
+          <button
+            className="btn btn-secondary"
+            disabled={cacheStats.entryCount === 0}
+            onClick={() => void onClearCache()}
+          >
+            Limpiar caché
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
