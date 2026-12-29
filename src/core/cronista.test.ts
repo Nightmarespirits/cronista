@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  concatenateWavChunksClient,
   estimateWordBoundariesClient,
   normalizeInBrowser,
 } from './bridge';
@@ -15,6 +16,31 @@ import {
   DEFAULT_NARRATION_RULES,
   DEFAULT_TTS_CONFIG,
 } from '../types/cronista';
+
+function makeSilentWavBase64(sampleRate: number, samples: number): string {
+  const pcmBytes = samples * 2;
+  const buf = new Uint8Array(44 + pcmBytes);
+  const view = new DataView(buf.buffer);
+  const write = (pos: number, s: string) => {
+    for (let i = 0; i < s.length; i++) buf[pos + i] = s.charCodeAt(i);
+  };
+  write(0, 'RIFF');
+  view.setUint32(4, 36 + pcmBytes, true);
+  write(8, 'WAVE');
+  write(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  write(36, 'data');
+  view.setUint32(40, pcmBytes, true);
+  let bin = '';
+  for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+  return btoa(bin);
+}
 
 describe('Cronista Frontend Core', () => {
   it('splits Spanish/English sentences preserving abbreviations and inverted punctuation', () => {
@@ -67,5 +93,15 @@ describe('Cronista Frontend Core', () => {
     expect(piper.length).toBeGreaterThanOrEqual(6);
     expect(DEFAULT_TTS_CONFIG.activeProvider).toBe('local_onnx');
     expect(DEFAULT_TTS_CONFIG.localOnnxPackId).toBe('kokoro_es_ef_dora');
+  });
+
+  it('concatenates chapter WAV chunks with inter-sentence silence gap', () => {
+    const chunk = makeSilentWavBase64(24000, 2400); // 100ms
+    const mergedB64 = concatenateWavChunksClient([chunk, chunk], 100);
+    const bin = atob(mergedB64);
+    // 44 header + (2400 + 2400 + 2400 gap) * 2 bytes = 44 + 14400 = 14444 bytes
+    expect(bin.length).toBe(14444);
+    expect(bin.slice(0, 4)).toBe('RIFF');
+    expect(bin.slice(8, 12)).toBe('WAVE');
   });
 });

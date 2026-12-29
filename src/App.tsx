@@ -221,6 +221,9 @@ export default function App() {
         onSetSleepTimer={(mode) => engineRef.current!.setSleepTimer(mode)}
         onToggleBookmark={handleToggleBookmark}
         onUpdatePrefs={handleUpdatePrefs}
+        onExportChapter={(chapterIndex, onProgress) =>
+          engineRef.current!.exportChapterAudiobook(chapterIndex, onProgress)
+        }
       />
     );
   }

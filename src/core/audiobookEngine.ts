@@ -406,6 +406,98 @@ export class AudiobookEngine {
     await this.playAudioPayload(payload, token);
   }
 
+  /**
+   * Renders an entire chapter into a single downloadable audiobook file:
+   * - WAV PCM16 with natural 260ms inter-sentence pauses for ONNX (Kokoro-82M / Piper) and WAV APIs
+   * - Concatenated MP3 for ElevenLabs / OpenAI MP3 streams
+   * Automatically reuses the SHA-256 disk cache so already-listened chapters export fast.
+   */
+  async exportChapterAudiobook(
+    chapterIndex: number,
+    onProgress: (completed: number, total: number) => void,
+  ): Promise<{ fileName: string; mimeType: string; byteLength: number }> {
+    if (!this.currentBook) {
+      throw new Error('Abre un libro antes de exportar un capítulo.');
+    }
+    if (this.config.activeProvider === 'system_native') {
+      throw new Error(
+        'La Voz del Sistema no permite exportar archivo de audio. Elige Motor ONNX Local (Kokoro-82M / Piper), ElevenLabs o API Genérica en Estudio de Voz.',
+      );
+    }
+
+    const chapter = this.currentBook.chapters[chapterIndex];
+    if (!chapter) {
+      throw new Error('Capítulo no encontrado.');
+    }
+    const chapterSentences = chapter.paragraphs.flatMap((p) => p.sentences);
+    if (chapterSentences.length === 0) {
+      throw new Error('Este capítulo no contiene oraciones para narrar.');
+    }
+
+    const payloads: SynthesisPayload[] = [];
+    for (let i = 0; i < chapterSentences.length; i++) {
+      const sentence = chapterSentences[i];
+      const payload = await this.synthesizeSentenceIndex(sentence.globalIndex);
+      payloads.push(payload);
+      onProgress(i + 1, chapterSentences.length);
+    }
+
+    const isWav = payloads.every((p) => p.mimeType.includes('wav'));
+    let finalBytes: Uint8Array;
+    let mimeType: string;
+    let ext: string;
+
+    if (isWav) {
+      const mergedB64 = await cronistaBridge.exportChapterWav(
+        payloads.map((p) => p.audioBase64),
+        260,
+      );
+      const bin = atob(mergedB64);
+      finalBytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) finalBytes[i] = bin.charCodeAt(i);
+      mimeType = 'audio/wav';
+      ext = 'wav';
+    } else {
+      const chunks = payloads.map((p) => {
+        const bin = atob(p.audioBase64);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        return arr;
+      });
+      const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+      finalBytes = new Uint8Array(totalLen);
+      let offset = 0;
+      for (const c of chunks) {
+        finalBytes.set(c, offset);
+        offset += c.length;
+      }
+      mimeType = 'audio/mpeg';
+      ext = 'mp3';
+    }
+
+    const slug = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 42);
+    const fileName = `${slug(this.currentBook.title) || 'cronista'}-cap-${chapter.index + 1}.${ext}`;
+
+    const blob = new Blob([finalBytes.buffer as ArrayBuffer], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+    return { fileName, mimeType, byteLength: finalBytes.length };
+  }
+
   private async runLoop(startIndex: number, token: number) {
     let idx = startIndex;
     const initialChapter = this.sentences[startIndex].chapterIndex;

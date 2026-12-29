@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Download,
   List,
   LocateFixed,
   Pause,
@@ -45,6 +46,10 @@ interface ReaderViewProps {
   onSetSleepTimer: (mode: SleepTimerMode) => void;
   onToggleBookmark: (sentence: BookSentence) => void;
   onUpdatePrefs: (prefs: ReaderPreferences) => void;
+  onExportChapter: (
+    chapterIndex: number,
+    onProgress: (done: number, total: number) => void,
+  ) => Promise<{ fileName: string; mimeType: string; byteLength: number }>;
 }
 
 const FONT_STACK: Record<ReaderFontFamily, string> = {
@@ -77,12 +82,31 @@ export function ReaderView({
   onSetSleepTimer,
   onToggleBookmark,
   onUpdatePrefs,
+  onExportChapter,
 }: ReaderViewProps) {
   const [viewingChapter, setViewingChapter] = useState(
     Math.min(book.currentChapterIndex, Math.max(0, book.chapters.length - 1)),
   );
   const [followVoice, setFollowVoice] = useState(true);
   const [openSheet, setOpenSheet] = useState<'none' | 'theater' | 'typography' | 'toc'>('none');
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+
+  const handleExportCurrentChapter = async () => {
+    setExportStatus(null);
+    setExportProgress({ done: 0, total: 1 });
+    try {
+      const res = await onExportChapter(viewingChapter, (done, total) => {
+        setExportProgress({ done, total });
+      });
+      const sizeKb = Math.max(1, Math.round(res.byteLength / 1024));
+      setExportStatus(`Guardado: ${res.fileName} (${sizeKb} KB)`);
+    } catch (e) {
+      setExportStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExportProgress(null);
+    }
+  };
 
   const sentenceRefs = useRef<Map<number, HTMLSpanElement>>(new Map());
   const isProgrammaticScroll = useRef(false);
@@ -495,17 +519,48 @@ export function ReaderView({
               </div>
             </div>
 
-            <button
-              className="btn btn-secondary"
-              style={{ width: '100%' }}
-              onClick={() => {
-                setOpenSheet('none');
-                onOpenVoiceStudio();
-              }}
-            >
-              <SlidersHorizontal size={16} />
-              Cambiar motor de voz (Open Source / ElevenLabs / API Genérica)
-            </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <button
+                id="export-chapter-audio-btn"
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+                disabled={exportProgress !== null}
+                onClick={() => void handleExportCurrentChapter()}
+              >
+                <Download size={16} />
+                {exportProgress
+                  ? `Exportando capítulo (${exportProgress.done}/${exportProgress.total})...`
+                  : `Exportar capítulo ${viewingChapter + 1} como audiolibro (.wav/.mp3)`}
+              </button>
+
+              {exportStatus && (
+                <div
+                  className="font-mono"
+                  style={{
+                    fontSize: '0.76rem',
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    background: 'var(--canvas)',
+                    border: '1px solid var(--hairline)',
+                    color: 'var(--ink-muted)',
+                  }}
+                >
+                  {exportStatus}
+                </div>
+              )}
+
+              <button
+                className="btn btn-secondary"
+                style={{ width: '100%' }}
+                onClick={() => {
+                  setOpenSheet('none');
+                  onOpenVoiceStudio();
+                }}
+              >
+                <SlidersHorizontal size={16} />
+                Cambiar motor de voz (Open Source / ElevenLabs / API Genérica)
+              </button>
+            </div>
           </div>
         </div>
       )}

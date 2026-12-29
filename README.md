@@ -48,6 +48,7 @@ cronista/
   - **Conector Universal OpenAI-Compatible** desde Rust (sin CORS) con presets de 1 toque para **Kokoro-FastAPI (ES/EN)**, **Qwen3-TTS**, **OpenAI TTS** y **DeepInfra**.
   - **ElevenLabs Nativo** usando `/v1/text-to-speech/{voice_id}/with-timestamps` + continuidad prosódica (`previous_text` / `next_text`) y sincronización de voces de cuenta.
 - **Reproducción en segundo plano nativa en Android**: servicio en primer plano (`CronistaMediaService`) con `MediaSessionCompat`, controles en pantalla de bloqueo y audífonos Bluetooth, pausa automática al desconectar auriculares (`ACTION_AUDIO_BECOMING_NOISY`), manejo de `AudioFocus` y `WakeLock` para narrar con la pantalla apagada.
+- **Exportación de capítulos a audiolibro (`.wav` / `.mp3`)**: sintetiza y une todas las oraciones del capítulo actual con pausas naturales (260 ms) reutilizando el caché SHA-256 para guardar un archivo descargable desde el Reproductor Audiolibro.
 - **Limpieza inteligente de documentos**: extrae y limpia **EPUB 2/3, PDF, DOCX, Markdown y TXT** eliminando cabeceras/pies repetitivos y números de página para lograr una narración continua tipo audiolibro.
 - **Experiencia de lectura moderna**: 4 temas editoriales (*Papel Marfil*, *Pergamino*, *Tinta Nocturna*, *OLED*), resaltado palabra por palabra, navegación libre con píldora *"Volver al narrador"*, temporizador de sueño (*Fin de capítulo* con *fade-out*) y diccionario Regex de pronunciación.
 
@@ -72,7 +73,11 @@ npm run dev
 # Escritorio (Linux/macOS/Windows)
 npm run tauri dev
 
-# Android (proyecto ya inicializado con CronistaMediaService en src-tauri/gen/android)
-npx tauri android build --debug --apk --target aarch64
+# Android ARM64 Release APK (instalable directamente en teléfono)
+npx tauri android build --apk --target aarch64
 npx tauri android dev
 ```
+
+### 4. Releases automáticos de APK en GitHub
+El workflow [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) compila y adjunta `cronista-android-arm64.apk` en GitHub Releases cada vez que se publica un tag `v*` o se dispara manualmente desde Actions.
+

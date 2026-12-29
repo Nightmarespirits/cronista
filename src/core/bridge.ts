@@ -143,7 +143,100 @@ export const cronistaBridge = {
       await invoke('clear_audio_cache');
     }
   },
+
+  async exportChapterWav(
+    wavChunksBase64: string[],
+    gapMs = 260,
+  ): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('export_chapter_wav', {
+        wavChunksBase64,
+        gapMs,
+      });
+    }
+    return concatenateWavChunksClient(wavChunksBase64, gapMs);
+  },
 };
+
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function concatenateWavChunksClient(
+  wavChunksBase64: string[],
+  gapMs = 260,
+): string {
+  const parsed: Array<{ sampleRate: number; channels: number; pcm: Uint8Array }> = [];
+  for (const b64 of wavChunksBase64) {
+    const raw = base64ToUint8Array(b64);
+    if (raw.length < 44) continue;
+    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    const channels = view.getUint16(22, true) || 1;
+    const sampleRate = view.getUint32(24, true) || 24000;
+    // Locate "data" subchunk
+    let offset = 12;
+    while (offset + 8 <= raw.length) {
+      const id =
+        String.fromCharCode(raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]);
+      const size = view.getUint32(offset + 4, true);
+      if (id === 'data') {
+        parsed.push({
+          sampleRate,
+          channels,
+          pcm: raw.subarray(offset + 8, Math.min(raw.length, offset + 8 + size)),
+        });
+        break;
+      }
+      offset += 8 + size;
+    }
+  }
+  if (parsed.length === 0) {
+    throw new Error('No se encontraron fragmentos WAV válidos para concatenar.');
+  }
+
+  const sampleRate = parsed[0].sampleRate;
+  const channels = parsed[0].channels;
+  const gapSamples = Math.round((sampleRate * gapMs) / 1000);
+  const gapBytes = gapSamples * channels * 2;
+  const totalPcmBytes =
+    parsed.reduce((acc, item) => acc + item.pcm.length, 0) +
+    Math.max(0, parsed.length - 1) * gapBytes;
+
+  const out = new Uint8Array(44 + totalPcmBytes);
+  const view = new DataView(out.buffer);
+  const writeStr = (pos: number, str: string) => {
+    for (let i = 0; i < str.length; i++) out[pos + i] = str.charCodeAt(i);
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + totalPcmBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, totalPcmBytes, true);
+
+  let cursor = 44;
+  parsed.forEach((chunk, idx) => {
+    out.set(chunk.pcm, cursor);
+    cursor += chunk.pcm.length;
+    if (idx + 1 < parsed.length) {
+      cursor += gapBytes; // already zero-initialized silence
+    }
+  });
+
+  return uint8ToBase64(out);
+}
 
 const memoryAudioCache = new Map<string, SynthesisPayload>();
 
