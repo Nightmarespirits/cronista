@@ -40,14 +40,9 @@ async fn synthesize_sentence(
 ) -> Result<SynthesisPayload, String> {
     let cache_clone = runtime.cache.lock().ok().and_then(|g| g.clone());
     let onnx_clone = runtime.onnx.lock().ok().and_then(|g| g.clone());
-    synthesize_with_cache(
-        &config,
-        &request,
-        cache_clone.as_ref(),
-        onnx_clone.as_deref(),
-    )
-    .await
-    .map_err(|e| e.to_string())
+    synthesize_with_cache(&config, &request, cache_clone.as_ref(), onnx_clone)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

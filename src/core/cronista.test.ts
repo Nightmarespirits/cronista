@@ -104,4 +104,55 @@ describe('Cronista Frontend Core', () => {
     expect(bin.slice(0, 4)).toBe('RIFF');
     expect(bin.slice(8, 12)).toBe('WAVE');
   });
+
+  it('guards Android ForegroundService on idle loadBook and routes system_native to Android TTS', async () => {
+    const { AudiobookEngine } = await import('./audiobookEngine');
+    const calls: string[] = [];
+    let lastUtteranceId = '';
+
+    (globalThis as unknown as { window?: unknown }).window = {
+      addEventListener: (name: string, fn: (ev: Event) => void) => {
+        if (name === 'cronista-tts-event') {
+          setTimeout(() => {
+            fn({ detail: { type: 'boundary', id: lastUtteranceId, start: 0, end: 10 } } as unknown as Event);
+            fn({ detail: { type: 'done', id: lastUtteranceId } } as unknown as Event);
+          }, 5);
+        }
+      },
+      removeEventListener: () => {},
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      CronistaAndroidAudio: {
+        isAvailable: () => true,
+        hasNativeTts: () => true,
+        speakNativeTts: (_text: string, _lang: string, _voice: string, _rate: number, id: string) => {
+          lastUtteranceId = id;
+          calls.push('speakNativeTts');
+          return true;
+        },
+        stopNativeTts: () => {
+          calls.push('stopNativeTts');
+        },
+        updateSession: () => {
+          calls.push('updateSession');
+        },
+        stopSession: () => {
+          calls.push('stopSession');
+        },
+      },
+    };
+
+    const engine = new AudiobookEngine(
+      { ...DEFAULT_TTS_CONFIG, activeProvider: 'system_native' },
+      DEFAULT_NARRATION_RULES,
+      () => {},
+    );
+    const [sampleBook] = createSampleBooks();
+    engine.loadBook(sampleBook);
+
+    // Must NOT call updateSession / startForegroundService while idle on app launch
+    expect(calls).not.toContain('updateSession');
+
+    await engine.testActiveVoice('es');
+    expect(calls).toContain('speakNativeTts');
+  });
 });

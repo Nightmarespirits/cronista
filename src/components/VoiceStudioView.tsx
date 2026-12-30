@@ -94,7 +94,7 @@ export function VoiceStudioView({
   const [downloadingPackId, setDownloadingPackId] = useState<string | null>(null);
   const [onnxArchFilter, setOnnxArchFilter] = useState<'all' | 'kokoro_82m' | 'piper_vits'>('all');
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [systemVoices, setSystemVoices] = useState<Array<{ name: string; lang: string }>>([]);
   const [newPattern, setNewPattern] = useState('');
   const [newReplacement, setNewReplacement] = useState('');
   const [newIsRegex, setNewIsRegex] = useState(false);
@@ -104,15 +104,41 @@ export function VoiceStudioView({
   );
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const load = () => {
+    if (typeof window === 'undefined') return;
+
+    const loadAndroidVoices = () => {
+      try {
+        const raw = window.CronistaAndroidAudio?.getNativeTtsVoices?.();
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as Array<{ name: string; lang: string }>;
+        if (Array.isArray(parsed)) {
+          setSystemVoices(parsed);
+        }
+      } catch {
+        // Ignore parse errors
+      }
+    };
+
+    if (window.CronistaAndroidAudio?.hasNativeTts?.()) {
+      loadAndroidVoices();
+      const onTtsEvent = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ type?: string }>).detail;
+        if (detail?.type === 'ready') loadAndroidVoices();
+      };
+      window.addEventListener('cronista-tts-event', onTtsEvent);
+      return () => window.removeEventListener('cronista-tts-event', onTtsEvent);
+    }
+
+    if (!('speechSynthesis' in window)) return;
+    const loadWebVoices = () => {
       const voices = window.speechSynthesis
         .getVoices()
-        .filter((v) => v.lang.toLowerCase().startsWith('es') || v.lang.toLowerCase().startsWith('en'));
+        .filter((v) => v.lang.toLowerCase().startsWith('es') || v.lang.toLowerCase().startsWith('en'))
+        .map((v) => ({ name: v.name, lang: v.lang }));
       setSystemVoices(voices);
     };
-    load();
-    window.speechSynthesis.onvoiceschanged = load;
+    loadWebVoices();
+    window.speechSynthesis.onvoiceschanged = loadWebVoices;
   }, []);
 
   const handleTest = async (lang: 'es' | 'en') => {

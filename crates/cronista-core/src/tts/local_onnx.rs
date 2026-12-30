@@ -389,21 +389,18 @@ impl OnnxModelManager {
 
         // 1. Download tokenizer / phoneme config JSON if not already cached (shared for Kokoro)
         if !cfg_dst.is_file() {
-            let cfg_bytes = download_bytes(&client, &pack.config_url, "configuración ONNX").await?;
-            std::fs::write(&cfg_dst, &cfg_bytes)?;
+            download_to_file(&client, &pack.config_url, &cfg_dst, "configuración ONNX").await?;
         }
 
-        // 2. Download ONNX weights if not already cached (shared 92 MB for Kokoro)
+        // 2. Download ONNX weights streamed directly to disk (shared 92 MB for Kokoro, zero RAM spike on mobile)
         if !model_dst.is_file() {
-            let model_bytes = download_bytes(&client, &pack.model_url, "pesos .onnx").await?;
-            std::fs::write(&model_dst, &model_bytes)?;
+            download_to_file(&client, &pack.model_url, &model_dst, "pesos .onnx").await?;
         }
 
         // 3. For Kokoro-82M, download the 522 KB voice style embedding
         if let Some(voice_url) = &pack.voice_url {
             let voice_dst = self.voice_embedding_path(pack_id);
-            let voice_bytes = download_bytes(&client, voice_url, "embedding de voz Kokoro").await?;
-            std::fs::write(voice_dst, &voice_bytes)?;
+            download_to_file(&client, voice_url, &voice_dst, "embedding de voz Kokoro").await?;
         }
 
         pack.installed = true;
@@ -413,7 +410,7 @@ impl OnnxModelManager {
     pub fn delete_pack(&self, pack_id: &str) -> Result<(), CoreError> {
         let dir = self.pack_dir(pack_id);
         if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
+            std::fs::remove_dir_all(dir)?;
         }
 
         // If deleting a Kokoro pack and no other Kokoro voice remains installed, free the shared 92 MB base
@@ -436,8 +433,15 @@ impl OnnxModelManager {
     }
 }
 
-async fn download_bytes(client: &Client, url: &str, label: &str) -> Result<Vec<u8>, CoreError> {
-    let res = client
+async fn download_to_file(
+    client: &Client,
+    url: &str,
+    dst: &Path,
+    label: &str,
+) -> Result<(), CoreError> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut res = client
         .get(url)
         .send()
         .await
@@ -445,14 +449,26 @@ async fn download_bytes(client: &Client, url: &str, label: &str) -> Result<Vec<u
     if !res.status().is_success() {
         return Err(CoreError::TtsProvider {
             status: res.status().as_u16(),
-            message: format!("No se pudo descargar {label} (HTTP {}).", res.status().as_u16()),
+            message: format!(
+                "No se pudo descargar {label} (HTTP {}).",
+                res.status().as_u16()
+            ),
         });
     }
-    let bytes = res
-        .bytes()
+
+    let tmp_path = dst.with_extension("part");
+    let mut file = tokio::fs::File::create(&tmp_path).await?;
+    while let Some(chunk) = res
+        .chunk()
         .await
-        .map_err(|e| CoreError::Network(e.to_string()))?;
-    Ok(bytes.to_vec())
+        .map_err(|e| CoreError::Network(format!("Error recibiendo {label}: {e}")))?
+    {
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    drop(file);
+    tokio::fs::rename(&tmp_path, dst).await?;
+    Ok(())
 }
 
 /// Parses Kokoro-82M `tokenizer.json` to extract `model.vocab` (`phoneme -> token_id`).

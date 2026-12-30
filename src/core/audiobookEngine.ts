@@ -15,6 +15,17 @@ type ProgressCallback = (bookId: string, chapterIndex: number, sentenceIndex: nu
 
 interface CronistaAndroidAudioBridge {
   isAvailable(): boolean;
+  hasNativeTts?(): boolean;
+  getNativeTtsVoices?(): string;
+  speakNativeTts?(
+    text: string,
+    language: string,
+    voiceName: string,
+    rate: number,
+    utteranceId: string,
+  ): boolean;
+  stopNativeTts?(): void;
+  setSystemBarsTheme?(bgHex: string, isDark: boolean): void;
   updateSession(
     title: string,
     chapter: string,
@@ -36,7 +47,7 @@ declare global {
 /**
  * Look-ahead audiobook orchestrator powering Cronista's playback:
  * - Drives native Rust ONNX Runtime (Kokoro-82M & Piper VITS) + ElevenLabs + OpenAI-compatible servers
- * - Drives Web Speech API (instant 0 MB offline) with real-time `onboundary` karaoke
+ * - Drives native Android TextToSpeech (with word karaoke) or Web Speech API on desktop
  * - Syncs with Android `CronistaMediaService` (MediaSession + WakeLock) and OS Media Session API
  */
 export class AudiobookEngine {
@@ -73,6 +84,7 @@ export class AudiobookEngine {
   private activeObjectUrl: string | null = null;
   private sleepInterval: ReturnType<typeof setInterval> | null = null;
   private lastNativeSyncKey = '';
+  private hasStartedNativeSession = false;
 
   constructor(
     config: TtsConfiguration,
@@ -137,10 +149,13 @@ export class AudiobookEngine {
 
     if (forceStop) {
       this.lastNativeSyncKey = '';
-      try {
-        window.CronistaAndroidAudio?.stopSession();
-      } catch {
-        // Ignore bridge errors outside Android
+      if (this.hasStartedNativeSession) {
+        this.hasStartedNativeSession = false;
+        try {
+          window.CronistaAndroidAudio?.stopSession();
+        } catch {
+          // Ignore bridge errors outside Android
+        }
       }
       if ('mediaSession' in navigator) {
         navigator.mediaSession.playbackState = 'none';
@@ -149,11 +164,20 @@ export class AudiobookEngine {
     }
 
     if (!this.currentBook) return;
+    // Never start Android Foreground Service before the user actually starts playing
+    if (!this.state.isPlaying && !this.hasStartedNativeSession) {
+      return;
+    }
+
     const chapter =
       this.currentBook.chapters[this.state.currentChapterIndex]?.title ?? 'Audiolibro';
     const syncKey = `${this.currentBook.id}|${this.state.currentChapterIndex}|${this.state.isPlaying}|${this.state.speed}`;
     if (syncKey === this.lastNativeSyncKey) return;
     this.lastNativeSyncKey = syncKey;
+
+    if (this.state.isPlaying) {
+      this.hasStartedNativeSession = true;
+    }
 
     try {
       window.CronistaAndroidAudio?.updateSession(
@@ -660,20 +684,86 @@ export class AudiobookEngine {
     token: number,
     onWord: (start: number, end: number) => void,
   ): Promise<void> {
+    const rate = Math.min(2.5, Math.max(0.75, this.config.speechRate));
+    const targetVoiceName = language.toLowerCase().startsWith('en')
+      ? this.config.systemVoiceEn
+      : this.config.systemVoiceEs;
+
+    // 1. Native Android TextToSpeech (Android WebView does not expose window.speechSynthesis)
+    if (
+      typeof window !== 'undefined' &&
+      window.CronistaAndroidAudio?.hasNativeTts?.() &&
+      window.CronistaAndroidAudio?.speakNativeTts
+    ) {
+      return new Promise((resolve, reject) => {
+        const utteranceId = `utt_${token}_${Date.now()}`;
+        let settled = false;
+
+        const finish = (err?: Error) => {
+          if (settled) return;
+          settled = true;
+          window.removeEventListener('cronista-tts-event', onEvent);
+          if (err) reject(err);
+          else resolve();
+        };
+
+        const onEvent = (ev: Event) => {
+          const detail = (
+            ev as CustomEvent<{
+              type?: string;
+              id?: string;
+              start?: number;
+              end?: number;
+              message?: string;
+            }>
+          ).detail;
+          if (!detail || detail.id !== utteranceId) return;
+          if (token !== this.playbackToken) {
+            finish();
+            return;
+          }
+          if (detail.type === 'boundary' && detail.start != null && detail.end != null) {
+            onWord(detail.start, detail.end);
+          } else if (detail.type === 'done') {
+            finish();
+          } else if (detail.type === 'error') {
+            finish(new Error(detail.message || 'Error en la Voz del Sistema Android.'));
+          }
+        };
+
+        window.addEventListener('cronista-tts-event', onEvent);
+        const started = window.CronistaAndroidAudio!.speakNativeTts!(
+          text,
+          language,
+          targetVoiceName || '',
+          rate,
+          utteranceId,
+        );
+        if (!started && !settled) {
+          // Error event may arrive async from Kotlin; safety timeout fallback
+          window.setTimeout(() => {
+            finish(new Error('No se pudo iniciar la Voz del Sistema Android.'));
+          }, 1500);
+        }
+      });
+    }
+
+    // 2. Desktop / Web Speech API fallback
     return new Promise((resolve, reject) => {
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        reject(new Error('Tu entorno no soporta Web Speech API. Selecciona ElevenLabs o API Genérica.'));
+        reject(
+          new Error(
+            'Tu navegador no soporta Voz del Sistema. Usa el Motor ONNX Local (gratis y offline), ElevenLabs o API Genérica.',
+          ),
+        );
         return;
       }
 
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = language.toLowerCase().startsWith('en') ? 'en-US' : 'es-ES';
-      utter.rate = Math.min(2.5, Math.max(0.75, this.config.speechRate));
+      utter.rate = rate;
 
-      const targetVoiceName = language.toLowerCase().startsWith('en')
-        ? this.config.systemVoiceEn
-        : this.config.systemVoiceEs;
       if (targetVoiceName) {
         const match = window.speechSynthesis
           .getVoices()
@@ -684,9 +774,10 @@ export class AudiobookEngine {
       utter.onboundary = (event) => {
         if (token !== this.playbackToken) return;
         const start = event.charIndex;
-        const len = event.charLength && event.charLength > 0
-          ? event.charLength
-          : (text.slice(start).match(/^\S+/)?.[0].length ?? 1);
+        const len =
+          event.charLength && event.charLength > 0
+            ? event.charLength
+            : (text.slice(start).match(/^\S+/)?.[0].length ?? 1);
         onWord(start, start + len);
       };
       utter.onend = () => resolve();
@@ -766,8 +857,15 @@ export class AudiobookEngine {
   }
 
   private stopActiveOutput() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (typeof window !== 'undefined') {
+      try {
+        window.CronistaAndroidAudio?.stopNativeTts?.();
+      } catch {
+        // Ignore bridge errors outside Android
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     }
     this.cleanupAudio();
   }

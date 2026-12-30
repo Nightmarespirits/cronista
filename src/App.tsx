@@ -78,9 +78,21 @@ export default function App() {
     engineRef.current!.getState(),
   );
 
-  // Sync theme to document root
+  // Sync theme to document root and Android status/navigation bars
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', prefs.themeMode);
+    const barTheme: Record<CronistaThemeMode, { bg: string; dark: boolean }> = {
+      marfil: { bg: '#F8F5EE', dark: false },
+      sepia: { bg: '#F0E6D2', dark: false },
+      nocturna: { bg: '#121519', dark: true },
+      oled: { bg: '#000000', dark: true },
+    };
+    const cfg = barTheme[prefs.themeMode];
+    try {
+      window.CronistaAndroidAudio?.setSystemBarsTheme?.(cfg.bg, cfg.dark);
+    } catch {
+      // Ignore outside Android
+    }
   }, [prefs.themeMode]);
 
   // Bootstrap storage & subscribe to engine

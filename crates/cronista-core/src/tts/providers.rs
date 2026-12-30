@@ -2,6 +2,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::models::{
@@ -16,7 +17,7 @@ use super::word_aligner::{estimate_word_boundaries, from_elevenlabs_alignment};
 const ELEVENLABS_BASE: &str = "https://api.elevenlabs.io/v1";
 
 /// Unified Rust synthesis router supporting:
-/// - Native offline ONNX Runtime (`ort 2.0`) for open-source Piper VITS models (zero API cost)
+/// - Native offline ONNX Runtime (`ort 2.0`) for open-source Kokoro-82M & Piper VITS models (zero API cost)
 /// - ElevenLabs native `/with-timestamps` + `previous_text`/`next_text` prosody continuity
 /// - Generic OpenAI-compatible servers (`Kokoro-FastAPI`, `Qwen3-TTS`, `Chatterbox`, `OpenAI`, `DeepInfra`, etc.)
 /// - Transparent SHA-256 disk cache lookup & write-through
@@ -24,7 +25,7 @@ pub async fn synthesize_with_cache(
     config: &TtsConfiguration,
     request: &SynthesisRequest,
     cache: Option<&DiskAudioCache>,
-    onnx_engine: Option<&OnnxTtsEngine>,
+    onnx_engine: Option<Arc<OnnxTtsEngine>>,
 ) -> Result<SynthesisPayload, CoreError> {
     let namespace = build_cache_namespace(config, request);
     let cache_key = DiskAudioCache::compute_key(&namespace, &request.text);
@@ -44,11 +45,17 @@ pub async fn synthesize_with_cache(
                 message: "Motor ONNX local no inicializado en este entorno.".into(),
             })?;
             let pack_id = if config.local_onnx_pack_id.trim().is_empty() {
-                "kokoro_es_ef_dora"
+                "kokoro_es_ef_dora".to_string()
             } else {
-                config.local_onnx_pack_id.trim()
+                config.local_onnx_pack_id.trim().to_string()
             };
-            engine.synthesize(pack_id, request)?
+            let req_cloned = request.clone();
+            tokio::task::spawn_blocking(move || engine.synthesize(&pack_id, &req_cloned))
+                .await
+                .map_err(|e| CoreError::TtsProvider {
+                    status: 500,
+                    message: format!("Error interno en hilo ONNX: {e}"),
+                })??
         }
         TtsProviderKind::ElevenLabs => synthesize_elevenlabs(config, request).await?,
         TtsProviderKind::OpenaiCompatible => {

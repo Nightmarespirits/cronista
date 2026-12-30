@@ -19,7 +19,9 @@ import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 
 /**
@@ -29,6 +31,7 @@ import androidx.media.app.NotificationCompat.MediaStyle
 class CronistaMediaService : Service() {
 
     companion object {
+        private const val TAG = "CronistaMediaService"
         const val CHANNEL_ID = "cronista_audiobook_channel"
         const val NOTIFICATION_ID = 4108
 
@@ -45,10 +48,13 @@ class CronistaMediaService : Service() {
         const val EXTRA_SPEED = "speed"
         const val EXTRA_POSITION_MS = "positionMs"
         const val EXTRA_DURATION_MS = "durationMs"
+
+        @Volatile
+        var isRunning: Boolean = false
     }
 
-    private lateinit var mediaSession: MediaSessionCompat
-    private lateinit var audioManager: AudioManager
+    private var mediaSession: MediaSessionCompat? = null
+    private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var noisyReceiverRegistered = false
@@ -82,92 +88,107 @@ class CronistaMediaService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        createNotificationChannel()
+        isRunning = true
+        try {
+            audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            createNotificationChannel()
 
-        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = powerManager.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "dev.cronista.app:audiobook_playback"
-        ).apply {
-            setReferenceCounted(false)
-        }
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "dev.cronista.app:audiobook_playback"
+            )?.apply {
+                setReferenceCounted(false)
+            }
 
-        mediaSession = MediaSessionCompat(this, "CronistaMediaSession").apply {
-            setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() {
-                    CronistaAudioBridge.dispatchActionToWeb("play")
-                }
+            mediaSession = MediaSessionCompat(this, "CronistaMediaSession").apply {
+                setCallback(object : MediaSessionCompat.Callback() {
+                    override fun onPlay() {
+                        CronistaAudioBridge.dispatchActionToWeb("play")
+                    }
 
-                override fun onPause() {
-                    CronistaAudioBridge.dispatchActionToWeb("pause")
-                }
+                    override fun onPause() {
+                        CronistaAudioBridge.dispatchActionToWeb("pause")
+                    }
 
-                override fun onSkipToNext() {
-                    CronistaAudioBridge.dispatchActionToWeb("next")
-                }
+                    override fun onSkipToNext() {
+                        CronistaAudioBridge.dispatchActionToWeb("next")
+                    }
 
-                override fun onSkipToPrevious() {
-                    CronistaAudioBridge.dispatchActionToWeb("previous")
-                }
+                    override fun onSkipToPrevious() {
+                        CronistaAudioBridge.dispatchActionToWeb("previous")
+                    }
 
-                override fun onStop() {
-                    CronistaAudioBridge.dispatchActionToWeb("stop")
-                    stopPlaybackService()
-                }
-            })
-            isActive = true
+                    override fun onStop() {
+                        CronistaAudioBridge.dispatchActionToWeb("stop")
+                        stopPlaybackService()
+                    }
+                })
+                isActive = true
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Error initializing CronistaMediaService", t)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_UPDATE -> {
-                currentTitle = intent.getStringExtra(EXTRA_TITLE)?.ifBlank { "Cronista" } ?: currentTitle
-                currentChapter = intent.getStringExtra(EXTRA_CHAPTER)?.ifBlank { "Audiolibro" } ?: currentChapter
-                currentAuthor = intent.getStringExtra(EXTRA_AUTHOR)?.ifBlank { "Cronista" } ?: currentAuthor
-                isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, false)
-                playbackSpeed = intent.getFloatExtra(EXTRA_SPEED, 1.0f).coerceIn(0.5f, 2.5f)
-                positionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L)
-                durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L).coerceAtLeast(0L)
+        try {
+            when (intent?.action) {
+                ACTION_UPDATE -> {
+                    currentTitle = intent.getStringExtra(EXTRA_TITLE)?.ifBlank { "Cronista" } ?: currentTitle
+                    currentChapter = intent.getStringExtra(EXTRA_CHAPTER)?.ifBlank { "Audiolibro" } ?: currentChapter
+                    currentAuthor = intent.getStringExtra(EXTRA_AUTHOR)?.ifBlank { "Cronista" } ?: currentAuthor
+                    isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, false)
+                    playbackSpeed = intent.getFloatExtra(EXTRA_SPEED, 1.0f).coerceIn(0.5f, 2.5f)
+                    positionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L)
+                    durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L).coerceAtLeast(0L)
 
-                if (isPlaying) {
-                    requestAudioFocus()
-                    acquireWakeLock()
-                    registerNoisyReceiver()
-                } else {
-                    releaseWakeLock()
-                    unregisterNoisyReceiver()
+                    // Always promote to foreground promptly after startForegroundService
+                    updateMediaSessionState()
+                    promoteToForeground()
+
+                    if (isPlaying) {
+                        requestAudioFocus()
+                        acquireWakeLock()
+                        registerNoisyReceiver()
+                    } else {
+                        releaseWakeLock()
+                        unregisterNoisyReceiver()
+                    }
                 }
-
-                updateMediaSessionState()
-                promoteToForeground()
+                ACTION_PLAY_PAUSE -> {
+                    CronistaAudioBridge.dispatchActionToWeb(if (isPlaying) "pause" else "play")
+                }
+                ACTION_NEXT -> {
+                    CronistaAudioBridge.dispatchActionToWeb("next")
+                }
+                ACTION_PREVIOUS -> {
+                    CronistaAudioBridge.dispatchActionToWeb("previous")
+                }
+                ACTION_STOP -> {
+                    CronistaAudioBridge.dispatchActionToWeb("stop")
+                    stopPlaybackService()
+                }
+                else -> {
+                    promoteToForeground()
+                }
             }
-            ACTION_PLAY_PAUSE -> {
-                CronistaAudioBridge.dispatchActionToWeb(if (isPlaying) "pause" else "play")
-            }
-            ACTION_NEXT -> {
-                CronistaAudioBridge.dispatchActionToWeb("next")
-            }
-            ACTION_PREVIOUS -> {
-                CronistaAudioBridge.dispatchActionToWeb("previous")
-            }
-            ACTION_STOP -> {
-                CronistaAudioBridge.dispatchActionToWeb("stop")
-                stopPlaybackService()
-            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Error in onStartCommand", t)
+            stopSelf()
         }
         return START_NOT_STICKY
     }
 
     private fun updateMediaSessionState() {
+        val session = mediaSession ?: return
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentAuthor)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentChapter)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
             .build()
-        mediaSession.setMetadata(metadata)
+        session.setMetadata(metadata)
 
         val stateCode = if (isPlaying) {
             PlaybackStateCompat.STATE_PLAYING
@@ -186,19 +207,23 @@ class CronistaMediaService : Service() {
             .setActions(actions)
             .setState(stateCode, positionMs, if (isPlaying) playbackSpeed else 0f)
             .build()
-        mediaSession.setPlaybackState(playbackState)
+        session.setPlaybackState(playbackState)
     }
 
     private fun promoteToForeground() {
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Could not promote CronistaMediaService to foreground", t)
         }
     }
 
@@ -225,7 +250,7 @@ class CronistaMediaService : Service() {
         }
         val playPauseLabel = if (isPlaying) "Pausar" else "Reproducir"
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_cronista_audio)
             .setContentTitle(currentTitle)
             .setContentText(currentChapter)
@@ -238,12 +263,15 @@ class CronistaMediaService : Service() {
             .addAction(android.R.drawable.ic_media_previous, "Anterior", prevPending)
             .addAction(playPauseIcon, playPauseLabel, playPausePending)
             .addAction(android.R.drawable.ic_media_next, "Siguiente", nextPending)
-            .setStyle(
+
+        mediaSession?.sessionToken?.let { token ->
+            builder.setStyle(
                 MediaStyle()
-                    .setMediaSession(mediaSession.sessionToken)
+                    .setMediaSession(token)
                     .setShowActionsInCompactView(0, 1, 2)
             )
-            .build()
+        }
+        return builder.build()
     }
 
     private fun serviceActionIntent(action: String, requestCode: Int): PendingIntent {
@@ -274,60 +302,83 @@ class CronistaMediaService : Service() {
     }
 
     private fun requestAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
                 )
-                .setOnAudioFocusChangeListener(audioFocusListener)
-                .build()
-            audioFocusRequest = req
-            audioManager.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "requestAudioFocus failed", t)
         }
     }
 
     private fun abandonAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusListener)
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(audioFocusListener)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "abandonAudioFocus failed", t)
         }
     }
 
     private fun acquireWakeLock() {
-        val wl = wakeLock ?: return
-        if (!wl.isHeld) {
-            // 4-hour safety timeout, renewed as playback continues
-            wl.acquire(4 * 60 * 60 * 1000L)
+        try {
+            val wl = wakeLock ?: return
+            if (!wl.isHeld) {
+                wl.acquire(4 * 60 * 60 * 1000L)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "acquireWakeLock failed", t)
         }
     }
 
     private fun releaseWakeLock() {
-        val wl = wakeLock ?: return
-        if (wl.isHeld) {
-            wl.release()
+        try {
+            val wl = wakeLock ?: return
+            if (wl.isHeld) {
+                wl.release()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "releaseWakeLock failed", t)
         }
     }
 
     private fun registerNoisyReceiver() {
         if (!noisyReceiverRegistered) {
-            registerReceiver(
-                becomingNoisyReceiver,
-                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-            )
-            noisyReceiverRegistered = true
+            try {
+                ContextCompat.registerReceiver(
+                    this,
+                    becomingNoisyReceiver,
+                    IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                noisyReceiverRegistered = true
+            } catch (t: Throwable) {
+                Log.w(TAG, "registerNoisyReceiver failed", t)
+            }
         }
     }
 
@@ -335,7 +386,7 @@ class CronistaMediaService : Service() {
         if (noisyReceiverRegistered) {
             try {
                 unregisterReceiver(becomingNoisyReceiver)
-            } catch (_: IllegalArgumentException) {
+            } catch (_: Throwable) {
             }
             noisyReceiverRegistered = false
         }
@@ -346,21 +397,29 @@ class CronistaMediaService : Service() {
         releaseWakeLock()
         unregisterNoisyReceiver()
         abandonAudioFocus()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (_: Throwable) {
         }
         stopSelf()
     }
 
     override fun onDestroy() {
+        isRunning = false
         releaseWakeLock()
         unregisterNoisyReceiver()
         abandonAudioFocus()
-        mediaSession.isActive = false
-        mediaSession.release()
+        try {
+            mediaSession?.isActive = false
+            mediaSession?.release()
+        } catch (_: Throwable) {
+        }
+        mediaSession = null
         super.onDestroy()
     }
 
