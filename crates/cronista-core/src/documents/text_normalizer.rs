@@ -20,7 +20,7 @@ pub fn normalize_for_speech(input: &str, rules: &NarrationRules, language: &str)
     let space_punct_re = SPACE_PUNCT_RE.get_or_init(|| Regex::new(r"\s+([,.;:!?])").unwrap());
     let multi_ws_re = MULTI_WS_RE.get_or_init(|| Regex::new(r"\s{2,}").unwrap());
 
-    let mut text = input.to_string();
+    let mut text = super::parsers::decode_html_entities(input);
 
     if rules.skip_urls {
         text = url_re.replace_all(&text, "").into_owned();

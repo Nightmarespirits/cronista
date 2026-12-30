@@ -564,8 +564,10 @@ fn extract_paragraphs_from_html(html: &str) -> Vec<RawParagraphInput> {
     paragraphs
 }
 
-fn decode_html_entities(s: &str) -> String {
-    s.replace("&nbsp;", " ")
+pub fn decode_html_entities(s: &str) -> String {
+    static NUM_ENTITY_RE: OnceLock<Regex> = OnceLock::new();
+    let named = s
+        .replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -578,7 +580,42 @@ fn decode_html_entities(s: &str) -> String {
         .replace("&raquo;", "»")
         .replace("&ldquo;", "“")
         .replace("&rdquo;", "”")
+        .replace("&lsquo;", "‘")
+        .replace("&rsquo;", "’")
         .replace("&hellip;", "…")
+        .replace("&iquest;", "¿")
+        .replace("&iexcl;", "¡")
+        .replace("&ntilde;", "ñ")
+        .replace("&Ntilde;", "Ñ")
+        .replace("&aacute;", "á")
+        .replace("&eacute;", "é")
+        .replace("&iacute;", "í")
+        .replace("&oacute;", "ó")
+        .replace("&uacute;", "ú")
+        .replace("&uuml;", "ü")
+        .replace("&Aacute;", "Á")
+        .replace("&Eacute;", "É")
+        .replace("&Iacute;", "Í")
+        .replace("&Oacute;", "Ó")
+        .replace("&Uacute;", "Ú")
+        .replace("&Uuml;", "Ü");
+
+    if !named.contains("&#") {
+        return named;
+    }
+
+    let re = NUM_ENTITY_RE.get_or_init(|| Regex::new(r"&#(?:x([0-9a-fA-F]+)|(\d+));").unwrap());
+    re.replace_all(&named, |caps: &regex::Captures| {
+        let code = if let Some(hex) = caps.get(1) {
+            u32::from_str_radix(hex.as_str(), 16).ok()
+        } else {
+            caps.get(2).and_then(|d| d.as_str().parse::<u32>().ok())
+        };
+        code.and_then(char::from_u32)
+            .map(|c| c.to_string())
+            .unwrap_or_default()
+    })
+    .into_owned()
 }
 
 fn extract_ncx_titles(bytes: &[u8], ncx_dir: &str, out: &mut HashMap<String, String>) {

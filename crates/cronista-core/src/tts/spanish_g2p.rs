@@ -1,10 +1,18 @@
 use std::collections::HashMap;
 
+/// Unstressed Spanish function words (clitics, articles, prepositions, conjunctions)
+/// that do not carry primary lexical stress `ˈ` in connected audiobook prosody.
+const UNSTRESSED_SPANISH_WORDS: &[&str] = &[
+    "el", "la", "los", "las", "un", "una", "de", "del", "al", "a", "en", "con", "por", "para",
+    "sin", "que", "se", "me", "te", "le", "les", "lo", "nos", "os", "su", "sus", "mi", "mis",
+    "tu", "tus", "y", "e", "o", "u", "ni", "si", "mas",
+];
+
 /// Pure-Rust Spanish & basic English IPA Grapheme-to-Phoneme (G2P) converter
-/// for Piper VITS ONNX models.
+/// for Kokoro-82M and Piper VITS ONNX models.
 ///
-/// Spanish orthography is nearly 1:1 phonemic, allowing clean, completely
-/// offline IPA synthesis on Android/iOS/Desktop without bundling `espeak-ng`.
+/// Applies RAE phonological stress rules (`ˈ` on agudas/llanas/esdrújulas) and
+/// prosodic punctuation pauses completely offline without bundling `espeak-ng`.
 pub fn text_to_ipa_phonemes(text: &str, language: &str) -> Vec<String> {
     let is_english = language.to_lowercase().starts_with("en");
     if is_english {
@@ -14,9 +22,9 @@ pub fn text_to_ipa_phonemes(text: &str, language: &str) -> Vec<String> {
     }
 }
 
-/// Converts Spanish prose into IPA phoneme symbols compatible with Piper `es_MX` / `es_ES` / `es_AR` `phoneme_id_map`.
+/// Converts Spanish prose into IPA phoneme symbols compatible with Kokoro-82M and Piper VITS.
 pub fn spanish_to_ipa(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     let lower = text.to_lowercase();
     let chars: Vec<char> = lower.chars().collect();
     let len = chars.len();
@@ -24,60 +32,182 @@ pub fn spanish_to_ipa(text: &str) -> Vec<String> {
 
     while i < len {
         let c = chars[i];
-        let next = if i + 1 < len { Some(chars[i + 1]) } else { None };
-        let prev = if i > 0 { Some(chars[i - 1]) } else { None };
 
-        // Whitespace and sentence punctuation
         if c.is_whitespace() {
-            if out.last().is_some_and(|p: &String| p != " ") {
+            push_space(&mut out);
+            i += 1;
+            continue;
+        }
+
+        // Sentence and prosodic pause punctuation (including parentheses & em-dashes)
+        if matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | '…') {
+            trim_trailing_space(&mut out);
+            out.push(c.to_string());
+            i += 1;
+            continue;
+        }
+        if matches!(c, '—' | '–' | '(' | ')') {
+            trim_trailing_space(&mut out);
+            if out
+                .last()
+                .is_some_and(|p| !matches!(p.as_str(), "," | "." | ";" | ":" | "!" | "?"))
+            {
+                out.push(",".to_string());
                 out.push(" ".to_string());
             }
             i += 1;
             continue;
         }
-        if matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | '—' | '–') {
-            out.push(if matches!(c, '—' | '–') { ",".to_string() } else { c.to_string() });
-            i += 1;
-            continue;
-        }
-        if matches!(c, '¡' | '¿' | '"' | '\'' | '«' | '»' | '(' | ')' | '[' | ']') {
+        if matches!(c, '¡' | '¿' | '"' | '\'' | '’' | '«' | '»' | '“' | '”' | '[' | ']') {
             i += 1;
             continue;
         }
 
-        // Accented vowels carry primary stress marker ˈ before the vowel
+        // Collect a contiguous alphabetic word so we can compute exact Spanish lexical stress
+        if c.is_alphabetic() {
+            let start = i;
+            while i < len && chars[i].is_alphabetic() {
+                i += 1;
+            }
+            let word_chars = &chars[start..i];
+            let word_str: String = word_chars.iter().collect();
+            let word_ipa = spanish_word_to_ipa(word_chars, &word_str);
+            out.extend(word_ipa);
+            continue;
+        }
+
+        i += 1;
+    }
+
+    trim_trailing_space(&mut out);
+    out
+}
+
+fn push_space(out: &mut Vec<String>) {
+    if out.last().is_some_and(|p| p != " ") {
+        out.push(" ".to_string());
+    }
+}
+
+fn trim_trailing_space(out: &mut Vec<String>) {
+    while out.last().is_some_and(|p| p == " ") {
+        out.pop();
+    }
+}
+
+/// Computes which character index in `word` receives primary Spanish stress `ˈ`.
+/// IMPORTANT: Kokoro-82M & Piper VITS are trained on `espeak-ng` IPA where `ˈ` is placed
+/// IMMEDIATELY BEFORE THE STRESSED VOWEL (e.g. `kɾˈonikas`, `oɾixinˈal`, `manwˈal`),
+/// never before a consonant onset (which causes epenthetic schwa insertion in Kokoro).
+fn find_spanish_stressed_vowel_index(word: &[char], word_str: &str) -> Option<usize> {
+    // 1. Explicit written accent mark always wins (including accented monosyllables like "más", "qué")
+    for (idx, &ch) in word.iter().enumerate() {
+        if matches!(ch, 'á' | 'é' | 'í' | 'ó' | 'ú') {
+            return Some(idx);
+        }
+    }
+
+    // 2. Unstressed function words carry no primary stress
+    if UNSTRESSED_SPANISH_WORDS.contains(&word_str) {
+        return None;
+    }
+
+    // 3. Segment syllable vowel nuclei respecting diphthongs vs strong-vowel hiatuses.
+    // For rising diphthongs (weak i/u + strong a/e/o, e.g. "ma-nual", "ob-ser-va-to-rio"),
+    // the syllable peak is the strong vowel (`idx + 1`), not the semivowel glide.
+    let mut nuclei: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < word.len() {
+        let ch = word[i];
+        let next = word.get(i + 1).copied();
+        let after = word.get(i + 2).copied();
+
+        if (ch == 'q' || ch == 'g')
+            && next == Some('u')
+            && matches!(after, Some('e' | 'i' | 'é' | 'í'))
+        {
+            i += 2; // skip consonant + silent 'u'
+            continue;
+        }
+
+        if is_vowel(ch) {
+            if let Some(v2) = next.filter(|&n| is_vowel(n)) {
+                if is_strong_vowel(ch) && is_strong_vowel(v2) {
+                    // Hiatus (e.g., cre-a-da, po-e-ta): two separate syllable nuclei
+                    nuclei.push(i);
+                    i += 1;
+                    continue;
+                } else {
+                    // Diphthong: pick strong vowel as peak (or second weak vowel in iu/ui)
+                    let peak_idx = if is_weak_vowel(ch) && (is_strong_vowel(v2) || is_weak_vowel(v2)) {
+                        i + 1
+                    } else {
+                        i
+                    };
+                    nuclei.push(peak_idx);
+                    if after.is_some_and(is_weak_vowel) {
+                        i += 3;
+                    } else {
+                        i += 2;
+                    }
+                    continue;
+                }
+            }
+            nuclei.push(i);
+        }
+        i += 1;
+    }
+
+    // Unaccented monosyllables ("sur", "mar", "es", "voz") omit `ˈ` for smooth connected prosody
+    if nuclei.len() < 2 {
+        return None;
+    }
+
+    let last_char = *word.last()?;
+    if is_vowel(last_char) || matches!(last_char, 'n' | 's') {
+        Some(nuclei[nuclei.len() - 2])
+    } else {
+        Some(nuclei[nuclei.len() - 1])
+    }
+}
+
+fn spanish_word_to_ipa(chars: &[char], word_str: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(chars.len() + 2);
+    let len = chars.len();
+    let stressed_idx = find_spanish_stressed_vowel_index(chars, word_str);
+    let mut i = 0;
+
+    while i < len {
+        if stressed_idx == Some(i) {
+            out.push("ˈ".into());
+        }
+
+        let c = chars[i];
+        let next = if i + 1 < len { Some(chars[i + 1]) } else { None };
+        let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+
         match c {
             'á' => {
-                out.push("ˈ".into());
                 out.push("a".into());
                 i += 1;
                 continue;
             }
             'é' => {
-                out.push("ˈ".into());
                 out.push("e".into());
                 i += 1;
                 continue;
             }
             'í' => {
-                out.push("ˈ".into());
                 out.push("i".into());
                 i += 1;
                 continue;
             }
             'ó' => {
-                out.push("ˈ".into());
                 out.push("o".into());
                 i += 1;
                 continue;
             }
-            'ú' => {
-                out.push("ˈ".into());
-                out.push("u".into());
-                i += 1;
-                continue;
-            }
-            'ü' => {
+            'ú' | 'ü' => {
                 out.push("u".into());
                 i += 1;
                 continue;
@@ -87,8 +217,7 @@ pub fn spanish_to_ipa(text: &str) -> Vec<String> {
 
         // Spanish digraphs
         if c == 'c' && next == Some('h') {
-            out.push("t".into());
-            out.push("ʃ".into());
+            out.push("ʧ".into());
             i += 2;
             continue;
         }
@@ -116,7 +245,6 @@ pub fn spanish_to_ipa(text: &str) -> Vec<String> {
             }
         }
 
-        // Single Spanish graphemes
         match c {
             'a' | 'e' | 'i' | 'o' | 'u' | 'f' | 'k' | 'l' | 'm' | 'n' | 'p' | 's' | 't' => {
                 out.push(c.to_string());
@@ -149,13 +277,11 @@ pub fn spanish_to_ipa(text: &str) -> Vec<String> {
                     out.push("ɡ".into());
                 }
             }
-            'h' => {
-                // Silent in Spanish
-            }
+            'h' => {}
             'j' => out.push("x".into()),
             'ñ' => out.push("ɲ".into()),
             'r' => {
-                let word_initial = prev.is_none() || prev.is_some_and(|p| !p.is_alphabetic());
+                let word_initial = prev.is_none();
                 if word_initial || matches!(prev, Some('l' | 'n' | 's')) {
                     out.push("r".into());
                 } else {
@@ -168,7 +294,7 @@ pub fn spanish_to_ipa(text: &str) -> Vec<String> {
                 out.push("s".into());
             }
             'y' => {
-                if next.is_none() || next.is_some_and(|n| !n.is_alphabetic()) {
+                if next.is_none() {
                     out.push("i".into());
                 } else {
                     out.push("ʝ".into());
@@ -184,7 +310,7 @@ pub fn spanish_to_ipa(text: &str) -> Vec<String> {
     out
 }
 
-/// Lightweight English fallback G2P for Piper EN models when espeak-ng is absent.
+/// Lightweight English fallback G2P for EN models when espeak-ng is absent.
 fn english_fallback_ipa(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let lower = text.to_lowercase();
@@ -196,14 +322,20 @@ fn english_fallback_ipa(text: &str) -> Vec<String> {
         let next = if i + 1 < chars.len() { Some(chars[i + 1]) } else { None };
 
         if c.is_whitespace() {
-            if out.last().is_some_and(|p: &String| p != " ") {
-                out.push(" ".into());
-            }
+            push_space(&mut out);
             i += 1;
             continue;
         }
         if matches!(c, ',' | '.' | ';' | ':' | '!' | '?') {
+            trim_trailing_space(&mut out);
             out.push(c.to_string());
+            i += 1;
+            continue;
+        }
+        if matches!(c, '—' | '–' | '(' | ')') {
+            trim_trailing_space(&mut out);
+            out.push(",".into());
+            out.push(" ".into());
             i += 1;
             continue;
         }
@@ -219,8 +351,7 @@ fn english_fallback_ipa(text: &str) -> Vec<String> {
             continue;
         }
         if c == 'c' && next == Some('h') {
-            out.push("t".into());
-            out.push("ʃ".into());
+            out.push("ʧ".into());
             i += 2;
             continue;
         }
@@ -248,13 +379,14 @@ fn english_fallback_ipa(text: &str) -> Vec<String> {
             'i' => out.push("ɪ".into()),
             'o' => out.push("ɑ".into()),
             'u' => out.push("ʌ".into()),
-            'c' => out.push(if matches!(next, Some('e' | 'i' | 'y')) { "s".into() } else { "k".into() }),
+            'c' => out.push(if matches!(next, Some('e' | 'i' | 'y')) {
+                "s".into()
+            } else {
+                "k".into()
+            }),
             'r' => out.push("ɹ".into()),
             'g' => out.push("ɡ".into()),
-            'j' => {
-                out.push("d".into());
-                out.push("ʒ".into());
-            }
+            'j' => out.push("ʤ".into()),
             'q' => out.push("k".into()),
             'x' => {
                 out.push("k".into());
@@ -269,11 +401,23 @@ fn english_fallback_ipa(text: &str) -> Vec<String> {
         i += 1;
     }
 
+    trim_trailing_space(&mut out);
     out
 }
 
 fn is_vowel(c: char) -> bool {
-    matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'á' | 'é' | 'í' | 'ó' | 'ú' | 'ü')
+    matches!(
+        c,
+        'a' | 'e' | 'i' | 'o' | 'u' | 'á' | 'é' | 'í' | 'ó' | 'ú' | 'ü'
+    )
+}
+
+fn is_strong_vowel(c: char) -> bool {
+    matches!(c, 'a' | 'e' | 'o' | 'á' | 'é' | 'ó')
+}
+
+fn is_weak_vowel(c: char) -> bool {
+    matches!(c, 'i' | 'u' | 'í' | 'ú' | 'ü')
 }
 
 /// Encodes IPA symbols into Piper VITS token IDs using the model's `.onnx.json` `phoneme_id_map`.
@@ -305,6 +449,24 @@ pub fn encode_piper_phoneme_ids(
                 ids.push(id);
                 ids.push(pad_id);
             }
+        } else if sym == "ʧ" {
+            for fallback in ["t", "ʃ"] {
+                if let Some(mapped) = phoneme_id_map.get(fallback) {
+                    for &id in mapped {
+                        ids.push(id);
+                        ids.push(pad_id);
+                    }
+                }
+            }
+        } else if sym == "ʤ" {
+            for fallback in ["d", "ʒ"] {
+                if let Some(mapped) = phoneme_id_map.get(fallback) {
+                    for &id in mapped {
+                        ids.push(id);
+                        ids.push(pad_id);
+                    }
+                }
+            }
         } else if sym == "ɡ" {
             if let Some(mapped) = phoneme_id_map.get("g") {
                 for &id in mapped {
@@ -327,7 +489,7 @@ pub fn encode_piper_phoneme_ids(
 }
 
 /// Encodes IPA phoneme tokens into Kokoro-82M `input_ids` (`[0, tok_1, ..., tok_N, 0]`, max 510 tokens).
-/// Uses the `model.vocab` map loaded from `tokenizer.json` (with fallback to Kokoro v1.0 IPA table).
+/// Uses the `model.vocab` map loaded from `tokenizer.json`.
 pub fn encode_kokoro_phoneme_ids(
     phonemes: &[String],
     vocab: &HashMap<String, i64>,
@@ -354,7 +516,6 @@ pub fn encode_kokoro_phoneme_ids(
                 ids.push(id);
             }
         } else {
-            // Try character-by-character fallback for multi-char symbols
             for ch in sym.chars() {
                 if ids.len() >= 511 {
                     break;
@@ -370,4 +531,3 @@ pub fn encode_kokoro_phoneme_ids(
     ids.push(0); // Kokoro EOS pad token
     ids
 }
-

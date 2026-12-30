@@ -27,7 +27,21 @@ pub async fn synthesize_with_cache(
     cache: Option<&DiskAudioCache>,
     onnx_engine: Option<Arc<OnnxTtsEngine>>,
 ) -> Result<SynthesisPayload, CoreError> {
-    let namespace = build_cache_namespace(config, request);
+    let effective_onnx_pack = if config.active_provider == TtsProviderKind::LocalOnnx {
+        let raw_pref = if config.local_onnx_pack_id.trim().is_empty() {
+            "kokoro_es_ef_dora"
+        } else {
+            config.local_onnx_pack_id.trim()
+        };
+        onnx_engine
+            .as_ref()
+            .map(|e| e.manager().resolve_pack_for_language(raw_pref, &request.language))
+            .unwrap_or_else(|| raw_pref.to_string())
+    } else {
+        String::new()
+    };
+
+    let namespace = build_cache_namespace(config, request, &effective_onnx_pack);
     let cache_key = DiskAudioCache::compute_key(&namespace, &request.text);
 
     if config.enable_audio_cache {
@@ -44,11 +58,7 @@ pub async fn synthesize_with_cache(
                 status: 500,
                 message: "Motor ONNX local no inicializado en este entorno.".into(),
             })?;
-            let pack_id = if config.local_onnx_pack_id.trim().is_empty() {
-                "kokoro_es_ef_dora".to_string()
-            } else {
-                config.local_onnx_pack_id.trim().to_string()
-            };
+            let pack_id = effective_onnx_pack;
             let req_cloned = request.clone();
             tokio::task::spawn_blocking(move || engine.synthesize(&pack_id, &req_cloned))
                 .await
@@ -78,11 +88,15 @@ pub async fn synthesize_with_cache(
     Ok(payload)
 }
 
-fn build_cache_namespace(config: &TtsConfiguration, req: &SynthesisRequest) -> String {
+fn build_cache_namespace(
+    config: &TtsConfiguration,
+    req: &SynthesisRequest,
+    effective_onnx_pack: &str,
+) -> String {
     match config.active_provider {
         TtsProviderKind::LocalOnnx => format!(
-            "local_onnx::{}::{}",
-            config.local_onnx_pack_id, req.language
+            "local_onnx_v2::{}::{}",
+            effective_onnx_pack, req.language
         ),
         TtsProviderKind::ElevenLabs => format!(
             "elevenlabs::{}::{}::{:.2}::{:.2}",

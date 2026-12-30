@@ -10,8 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
@@ -26,7 +24,13 @@ import androidx.media.app.NotificationCompat.MediaStyle
 
 /**
  * Foreground Service powering Cronista's lock-screen audiobook controls, Bluetooth media keys,
- * Android AudioFocus management, headphone-unplug auto-pause, and screen-off WakeLock.
+ * headphone-unplug auto-pause, and screen-off WakeLock.
+ *
+ * IMPORTANT: Do NOT request a separate AudioFocusRequest here!
+ * Android System WebView (Chromium `AudioFocusDelegate`) automatically requests `AUDIOFOCUS_GAIN`
+ * whenever an `<audio>` element >= 5 seconds starts playing. Having this Service hold its own
+ * `AudioFocusRequest` causes Android `AudioManager` to fire `AUDIOFOCUS_LOSS` back into this Service
+ * ~250ms into any sentence >= 5s, cutting off ONNX playback after the first word.
  */
 class CronistaMediaService : Service() {
 
@@ -54,8 +58,6 @@ class CronistaMediaService : Service() {
     }
 
     private var mediaSession: MediaSessionCompat? = null
-    private var audioManager: AudioManager? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var noisyReceiverRegistered = false
 
@@ -75,22 +77,10 @@ class CronistaMediaService : Service() {
         }
     }
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (isPlaying) {
-                    CronistaAudioBridge.dispatchActionToWeb("pause")
-                }
-            }
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
         isRunning = true
         try {
-            audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             createNotificationChannel()
 
             val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -143,12 +133,10 @@ class CronistaMediaService : Service() {
                     positionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L)
                     durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L).coerceAtLeast(0L)
 
-                    // Always promote to foreground promptly after startForegroundService
                     updateMediaSessionState()
                     promoteToForeground()
 
                     if (isPlaying) {
-                        requestAudioFocus()
                         acquireWakeLock()
                         registerNoisyReceiver()
                     } else {
@@ -301,49 +289,6 @@ class CronistaMediaService : Service() {
         }
     }
 
-    private fun requestAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .setOnAudioFocusChangeListener(audioFocusListener)
-                    .build()
-                audioFocusRequest = req
-                am.requestAudioFocus(req)
-            } else {
-                @Suppress("DEPRECATION")
-                am.requestAudioFocus(
-                    audioFocusListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-                )
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "requestAudioFocus failed", t)
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-                audioFocusRequest = null
-            } else {
-                @Suppress("DEPRECATION")
-                am.abandonAudioFocus(audioFocusListener)
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "abandonAudioFocus failed", t)
-        }
-    }
-
     private fun acquireWakeLock() {
         try {
             val wl = wakeLock ?: return
@@ -396,7 +341,6 @@ class CronistaMediaService : Service() {
         isPlaying = false
         releaseWakeLock()
         unregisterNoisyReceiver()
-        abandonAudioFocus()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -413,7 +357,6 @@ class CronistaMediaService : Service() {
         isRunning = false
         releaseWakeLock()
         unregisterNoisyReceiver()
-        abandonAudioFocus()
         try {
             mediaSession?.isActive = false
             mediaSession?.release()

@@ -211,12 +211,18 @@ mod tests {
         map.insert("_".to_string(), vec![0]);
         map.insert("^".to_string(), vec![1]);
         map.insert("$".to_string(), vec![2]);
+        map.insert("ˈ".to_string(), vec![9]);
         map.insert("o".to_string(), vec![10]);
         map.insert("l".to_string(), vec![11]);
         map.insert("a".to_string(), vec![12]);
 
         let ids = encode_piper_phoneme_ids(&spanish_to_ipa("hola"), &map);
-        assert_eq!(ids, vec![1, 0, 10, 0, 11, 0, 12, 0, 2]);
+        assert_eq!(ids, vec![1, 0, 9, 0, 10, 0, 11, 0, 12, 0, 2]);
+
+        // Verify natural espeak-ng / Kokoro Spanish vowel-nucleus stress on agudas & llanas
+        assert_eq!(spanish_to_ipa("original").join(""), "oɾixinˈal");
+        assert_eq!(spanish_to_ipa("aventuras").join(""), "aβentˈuɾas");
+        assert_eq!(spanish_to_ipa("manual").join(""), "manuˈal");
 
         let temp = tempfile::tempdir().unwrap();
         let manager = OnnxModelManager::new(temp.path()).unwrap();
@@ -238,14 +244,27 @@ mod tests {
 
     #[test]
     fn kokoro_82m_tokenizer_style_vector_and_shared_storage_work() {
+        use crate::documents::parsers::decode_html_entities;
         use crate::tts::local_onnx::{
-            parse_kokoro_style_vector, parse_kokoro_vocab, OnnxArchitecture, OnnxModelManager,
+            parse_kokoro_style_vector, parse_kokoro_vocab, split_into_onnx_clauses,
+            OnnxArchitecture, OnnxModelManager,
         };
         use crate::tts::spanish_g2p::{encode_kokoro_phoneme_ids, spanish_to_ipa};
+
+        assert_eq!(
+            decode_html_entities("desde ni&ntilde;os, sue&#241;os y &iquest;preguntas?"),
+            "desde niños, sueños y ¿preguntas?"
+        );
+
+        let long_sentence = "Las crónicas del observatorio antiguo (Ancient Observatory, en su edición original ilustrada), a menudo citadas como manual del navegante, constituyen una obra técnica creada por el astrónomo, cartógrafo y escritor europeo Carlos Valdivia, más conocido bajo su seudónimo literario.";
+        let clauses = split_into_onnx_clauses(long_sentence, 175);
+        assert!(clauses.len() >= 2);
+        assert!(clauses.iter().all(|c| c.chars().count() <= 185));
 
         let tokenizer_json = r#"{
             "model": {
                 "vocab": {
+                    "ˈ": 156,
                     "o": 57,
                     "l": 54,
                     "a": 43,
@@ -255,7 +274,7 @@ mod tests {
         }"#;
         let vocab = parse_kokoro_vocab(tokenizer_json).unwrap();
         let ids = encode_kokoro_phoneme_ids(&spanish_to_ipa("hola"), &vocab);
-        assert_eq!(ids, vec![0, 57, 54, 43, 0]);
+        assert_eq!(ids, vec![0, 156, 57, 54, 43, 0]);
 
         // Build synthetic [4, 256] f32 little-endian voice.bin where row r has value r as f32
         let mut voice_bytes = Vec::with_capacity(4 * 256 * 4);
@@ -267,11 +286,10 @@ mod tests {
         let style_row_2 = parse_kokoro_style_vector(&voice_bytes, 2).unwrap();
         assert_eq!(style_row_2.len(), 256);
         assert!((style_row_2[0] - 2.0).abs() < 1e-6);
-        // Out-of-bounds token length clamps to last available row
         let style_clamped = parse_kokoro_style_vector(&voice_bytes, 999).unwrap();
         assert!((style_clamped[0] - 3.0).abs() < 1e-6);
 
-        // Verify shared Kokoro base model deduplication and cleanup
+        // Verify shared Kokoro base model deduplication, language auto-resolution, and cleanup
         let temp = tempfile::tempdir().unwrap();
         let manager = OnnxModelManager::new(temp.path()).unwrap();
         let packs = manager.list_packs();
@@ -287,32 +305,39 @@ mod tests {
         std::fs::write(&shared_model, b"kokoro-q8").unwrap();
         std::fs::write(&shared_cfg, tokenizer_json).unwrap();
 
-        // Install Dora + Alex
-        for id in ["kokoro_es_ef_dora", "kokoro_es_em_alex"] {
+        // Install Dora (ES), Alex (ES), and Heart (EN)
+        for id in ["kokoro_es_ef_dora", "kokoro_es_em_alex", "kokoro_en_af_heart"] {
             std::fs::create_dir_all(manager.pack_dir(id)).unwrap();
             std::fs::write(manager.voice_embedding_path(id), &voice_bytes).unwrap();
         }
-        assert!(manager.is_installed("kokoro_es_ef_dora"));
-        assert!(manager.is_installed("kokoro_es_em_alex"));
+        // Even if Heart (EN) was the last selected pack, a Spanish book resolves to Dora (ES)
+        assert_eq!(
+            manager.resolve_pack_for_language("kokoro_en_af_heart", "es"),
+            "kokoro_es_ef_dora"
+        );
+        // And an English book keeps Heart (EN)
+        assert_eq!(
+            manager.resolve_pack_for_language("kokoro_en_af_heart", "en"),
+            "kokoro_en_af_heart"
+        );
 
-        // Uninstalled Kokoro voices now report 1 MB incremental size because base is shared
-        let heart = manager
+        let bella = manager
             .list_packs()
             .into_iter()
-            .find(|p| p.id == "kokoro_en_af_heart")
+            .find(|p| p.id == "kokoro_en_af_bella")
             .unwrap();
-        assert_eq!(heart.size_mb, 1);
+        assert_eq!(bella.size_mb, 1);
 
-        // Deleting Dora preserves shared base because Alex is still installed
+        manager.delete_pack("kokoro_en_af_heart").unwrap();
         manager.delete_pack("kokoro_es_ef_dora").unwrap();
         assert!(!manager.is_installed("kokoro_es_ef_dora"));
         assert!(manager.is_installed("kokoro_es_em_alex"));
         assert!(shared_model.is_file());
 
-        // Deleting the last Kokoro voice frees the shared 92 MB base too
         manager.delete_pack("kokoro_es_em_alex").unwrap();
         assert!(!manager.is_installed("kokoro_es_em_alex"));
         assert!(!shared_model.exists());
     }
 }
+
 

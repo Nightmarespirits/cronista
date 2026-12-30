@@ -366,6 +366,41 @@ impl OnnxModelManager {
             .collect()
     }
 
+    /// Resolves the best installed ONNX voice pack for `book_language`:
+    /// - Keeps `preferred_pack_id` if it is installed AND matches `book_language` (`es` vs `en`).
+    /// - If `preferred_pack_id` is for another language (e.g., user downloaded both Dora ES and Heart EN,
+    ///   leaving Heart EN selected, and opens a Spanish book), prefers an installed pack matching `book_language`.
+    /// - Falls back to `preferred_pack_id` (or any installed pack) if only one language is installed.
+    pub fn resolve_pack_for_language(&self, preferred_pack_id: &str, book_language: &str) -> String {
+        let want_en = book_language.trim().to_lowercase().starts_with("en");
+        let matches_lang = |lang: &str| lang.to_lowercase().starts_with("en") == want_en;
+
+        if let Some(pref) = find_onnx_pack(preferred_pack_id) {
+            if self.is_installed(&pref.id) && matches_lang(&pref.language) {
+                return pref.id;
+            }
+        }
+
+        let catalog = builtin_onnx_catalog();
+        // Prefer an installed pack matching both the book language and Kokoro-82M first
+        if let Some(found) = catalog
+            .iter()
+            .find(|p| self.is_installed(&p.id) && matches_lang(&p.language))
+        {
+            return found.id.clone();
+        }
+
+        if self.is_installed(preferred_pack_id) {
+            return preferred_pack_id.to_string();
+        }
+
+        if let Some(any_installed) = catalog.iter().find(|p| self.is_installed(&p.id)) {
+            return any_installed.id.clone();
+        }
+
+        preferred_pack_id.to_string()
+    }
+
     /// Downloads `.onnx` weights, tokenizer/phoneme JSON config, and (for Kokoro) voice `.bin` embedding.
     pub async fn download_pack(&self, pack_id: &str) -> Result<OnnxVoicePack, CoreError> {
         let mut pack = find_onnx_pack(pack_id).ok_or_else(|| CoreError::TtsProvider {
@@ -623,12 +658,16 @@ impl OnnxTtsEngine {
                 },
             };
 
+            let intra_threads = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 4))
+                .unwrap_or(2);
+
             let session = Session::builder(&env)
                 .map_err(|e| CoreError::TtsProvider {
                     status: 500,
                     message: format!("Error creando SessionBuilder ONNX: {e}"),
                 })?
-                .with_intra_threads(2)
+                .with_intra_threads(intra_threads)
                 .map_err(|e| CoreError::TtsProvider {
                     status: 500,
                     message: format!("Error configurando hilos ONNX: {e}"),
@@ -647,27 +686,68 @@ impl OnnxTtsEngine {
         }
 
         let model = loaded_guard.as_mut().unwrap();
-        let phonemes = text_to_ipa_phonemes(&request.text, &request.language);
-
-        let (samples, sample_rate) = match &model.config {
-            LoadedModelConfig::Piper(piper_cfg) => {
-                run_piper_inference(&mut model.session, piper_cfg, &phonemes, request.speed)?
+        let clauses = split_into_onnx_clauses(&request.text, 175);
+        let kokoro_voice_bytes = match &model.config {
+            LoadedModelConfig::Kokoro { .. } => {
+                Some(std::fs::read(self.manager.voice_embedding_path(pack_id))?)
             }
-            LoadedModelConfig::Kokoro { vocab } => {
-                let voice_bytes = std::fs::read(self.manager.voice_embedding_path(pack_id))?;
-                run_kokoro_inference(
-                    &mut model.session,
-                    vocab,
-                    &voice_bytes,
-                    &phonemes,
-                    request.speed,
-                )?
-            }
+            LoadedModelConfig::Piper(_) => None,
         };
 
-        let wav_bytes = encode_float32_mono_wav(&samples, sample_rate);
-        let duration_ms = ((samples.len() as f64 / sample_rate as f64) * 1000.0).round() as u64;
-        let boundaries = estimate_word_boundaries(&request.text, duration_ms);
+        let mut sample_rate = KOKORO_SAMPLE_RATE;
+        let mut speech_samples: Vec<f32> = Vec::new();
+
+        for (idx, clause) in clauses.iter().enumerate() {
+            let phonemes = text_to_ipa_phonemes(clause, &request.language);
+            if phonemes.is_empty() {
+                continue;
+            }
+            let (mut clause_samples, sr) = match &model.config {
+                LoadedModelConfig::Piper(piper_cfg) => {
+                    run_piper_inference(&mut model.session, piper_cfg, &phonemes, request.speed)?
+                }
+                LoadedModelConfig::Kokoro { vocab } => run_kokoro_inference(
+                    &mut model.session,
+                    vocab,
+                    kokoro_voice_bytes.as_deref().unwrap_or(&[]),
+                    &phonemes,
+                    request.speed,
+                )?,
+            };
+            sample_rate = sr;
+            apply_anti_pop_fade(&mut clause_samples, sample_rate, 3);
+
+            if idx > 0 && !speech_samples.is_empty() {
+                // 95ms natural breath pause between long-sentence clauses
+                let pause_len = ((sample_rate as usize) * 95) / 1000;
+                speech_samples.resize(speech_samples.len() + pause_len, 0.0);
+            }
+            speech_samples.extend_from_slice(&clause_samples);
+        }
+
+        // Prepend 75ms leading silence + 95ms trailing silence so mobile AudioTrack
+        // wakes up cleanly without clipping or popping on the first phoneme.
+        const LEAD_SILENCE_MS: u64 = 75;
+        const TRAIL_SILENCE_MS: u64 = 95;
+        let lead_samples = ((sample_rate as usize) * (LEAD_SILENCE_MS as usize)) / 1000;
+        let trail_samples = ((sample_rate as usize) * (TRAIL_SILENCE_MS as usize)) / 1000;
+
+        let speech_duration_ms =
+            ((speech_samples.len() as f64 / sample_rate as f64) * 1000.0).round() as u64;
+
+        let mut padded = Vec::with_capacity(lead_samples + speech_samples.len() + trail_samples);
+        padded.resize(lead_samples, 0.0);
+        padded.extend_from_slice(&speech_samples);
+        padded.resize(padded.len() + trail_samples, 0.0);
+
+        let wav_bytes = encode_float32_mono_wav(&padded, sample_rate);
+        let duration_ms =
+            ((padded.len() as f64 / sample_rate as f64) * 1000.0).round() as u64;
+        let mut boundaries = estimate_word_boundaries(&request.text, speech_duration_ms);
+        for b in &mut boundaries {
+            b.start_ms += LEAD_SILENCE_MS;
+            b.end_ms += LEAD_SILENCE_MS;
+        }
 
         let payload = SynthesisPayload {
             audio_base64: BASE64.encode(&wav_bytes),
@@ -680,6 +760,87 @@ impl OnnxTtsEngine {
 
         Ok((wav_bytes, payload))
     }
+}
+
+/// Applies a short linear fade-in and fade-out ramp (`fade_ms`) to prevent vocoder onset pops.
+fn apply_anti_pop_fade(samples: &mut [f32], sample_rate: u32, fade_ms: usize) {
+    let ramp = (((sample_rate as usize) * fade_ms) / 1000).min(samples.len() / 2);
+    if ramp == 0 {
+        return;
+    }
+    for i in 0..ramp {
+        let gain = (i as f32) / (ramp as f32);
+        samples[i] *= gain;
+        let tail_idx = samples.len() - 1 - i;
+        samples[tail_idx] *= gain;
+    }
+}
+
+/// Splits long prose sentences (> `max_chars`) at natural clause boundaries (`;`, `:`, `—`, `(`, `)`, `, `)
+/// so Kokoro-82M operates in its sweet-spot style window (~40-170 tokens) and never truncates at 510 tokens.
+pub fn split_into_onnx_clauses(text: &str, max_chars: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return vec![trimmed.to_string()];
+    }
+
+    let mut clauses = Vec::new();
+    let mut current = String::new();
+
+    for token in trimmed.split_whitespace() {
+        let candidate_len = if current.is_empty() {
+            token.chars().count()
+        } else {
+            current.chars().count() + 1 + token.chars().count()
+        };
+
+        // If adding this token would exceed max_chars and we already have a reasonable clause, flush
+        if !current.is_empty() && candidate_len > max_chars {
+            clauses.push(current.trim().to_string());
+            current.clear();
+        }
+
+        // Split right before an opening parenthesis if current clause already has >= 28 chars
+        if token.starts_with('(') && current.chars().count() >= 28 {
+            clauses.push(current.trim().to_string());
+            current.clear();
+        }
+
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(token);
+
+        let cur_len = current.chars().count();
+        let ends_strong_break = token.ends_with(';')
+            || token.ends_with(':')
+            || token.ends_with('—')
+            || token.ends_with(')');
+        let ends_comma_break = token.ends_with(',');
+
+        if (ends_strong_break && cur_len >= 32) || (ends_comma_break && cur_len >= 75) {
+            clauses.push(current.trim().to_string());
+            current.clear();
+        }
+    }
+
+    if !current.trim().is_empty() {
+        // Merge tiny trailing 1-2 word tail into the previous clause if it fits comfortably
+        if current.chars().count() < 22 && !clauses.is_empty() {
+            let last = clauses.last_mut().unwrap();
+            if last.chars().count() + 1 + current.chars().count() <= max_chars + 40 {
+                last.push(' ');
+                last.push_str(current.trim());
+                return clauses;
+            }
+        }
+        clauses.push(current.trim().to_string());
+    }
+
+    clauses
 }
 
 fn session_cache_key(pack_id: &str) -> String {

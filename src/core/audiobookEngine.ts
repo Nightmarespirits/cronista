@@ -577,7 +577,7 @@ export class AudiobookEngine {
             },
           );
         } else {
-          this.schedulePrefetch(idx + 1, token);
+          // Always synthesize the active sentence FIRST so future prefetches never block it
           const payload = await this.getOrSynthesize(idx);
           if (token !== this.playbackToken) return;
 
@@ -588,7 +588,10 @@ export class AudiobookEngine {
             hasNativeAlignment: payload.hasNativeAlignment,
             prefetchedCount: this.prefetchQueue.size,
           });
-          await this.playAudioPayload(payload, token);
+          await this.playAudioPayload(payload, token, () => {
+            // Start next-sentence prefetch only AFTER audio playback has smoothly begun
+            this.schedulePrefetch(idx + 1, token);
+          });
         }
       } catch (err) {
         if (token !== this.playbackToken) return;
@@ -627,7 +630,11 @@ export class AudiobookEngine {
   }
 
   private schedulePrefetch(fromIdx: number, token: number) {
-    const count = Math.min(5, Math.max(1, this.config.lookAheadCount));
+    // Keep local ONNX single-flight (1 sentence ahead) so mobile CPU stays cool and glitch-free
+    const count =
+      this.config.activeProvider === 'local_onnx'
+        ? 1
+        : Math.min(5, Math.max(1, this.config.lookAheadCount));
     for (const k of this.prefetchQueue.keys()) {
       if (k < fromIdx - 1) this.prefetchQueue.delete(k);
     }
@@ -792,7 +799,11 @@ export class AudiobookEngine {
     });
   }
 
-  private playAudioPayload(payload: SynthesisPayload, token: number): Promise<void> {
+  private playAudioPayload(
+    payload: SynthesisPayload,
+    token: number,
+    onStarted?: () => void,
+  ): Promise<void> {
     return new Promise((resolve, reject) => {
       const binary = atob(payload.audioBase64);
       const bytes = new Uint8Array(binary.length);
@@ -807,6 +818,7 @@ export class AudiobookEngine {
       this.activeObjectUrl = url;
 
       let rafId = 0;
+      let startedNotified = false;
       const tick = () => {
         if (token !== this.playbackToken || audio.paused || audio.ended) return;
         const posMs = Math.round(audio.currentTime * 1000);
@@ -827,6 +839,25 @@ export class AudiobookEngine {
 
       audio.onplay = () => {
         rafId = requestAnimationFrame(tick);
+        if (!startedNotified && onStarted) {
+          startedNotified = true;
+          const prefetchDelay = this.config.activeProvider === 'local_onnx' ? 160 : 0;
+          window.setTimeout(() => {
+            if (token === this.playbackToken) onStarted();
+          }, prefetchDelay);
+        }
+      };
+      audio.onpause = () => {
+        // If paused externally by OS (e.g., incoming phone call) while still the active audio
+        if (
+          token === this.playbackToken &&
+          this.activeAudio === audio &&
+          !audio.ended
+        ) {
+          cancelAnimationFrame(rafId);
+          this.pause();
+          resolve();
+        }
       };
       audio.onended = () => {
         cancelAnimationFrame(rafId);
@@ -872,9 +903,13 @@ export class AudiobookEngine {
 
   private cleanupAudio() {
     if (this.activeAudio) {
-      this.activeAudio.pause();
-      this.activeAudio.src = '';
+      const el = this.activeAudio;
       this.activeAudio = null;
+      el.onpause = null;
+      el.onended = null;
+      el.onerror = null;
+      el.pause();
+      el.src = '';
     }
     if (this.activeObjectUrl) {
       URL.revokeObjectURL(this.activeObjectUrl);
