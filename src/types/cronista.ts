@@ -1,6 +1,17 @@
 export type BookFormat = 'epub' | 'pdf' | 'docx' | 'markdown' | 'txt';
 export type CronistaThemeMode = 'marfil' | 'sepia' | 'nocturna' | 'oled';
 export type ReaderFontFamily = 'newsreader' | 'literata' | 'jakarta' | 'mono';
+export type ReaderPageTurnMode = 'curl' | 'slide' | 'fade' | 'scroll';
+export type AmbientPresetId =
+  | 'off'
+  | 'mystery'
+  | 'rain_library'
+  | 'fireplace'
+  | 'cosmos'
+  | 'fantasy'
+  | 'piano_nocturne'
+  | 'custom';
+export type HighlightColor = 'amber' | 'sage' | 'indigo' | 'crimson';
 export type TtsProviderKind =
   | 'local_onnx'
   | 'system_native'
@@ -44,6 +55,30 @@ export interface BookBookmark {
   note?: string;
 }
 
+export interface BookHighlight {
+  id: string;
+  chapterIndex: number;
+  sentenceGlobalIndex: number;
+  text: string;
+  color: HighlightColor;
+  note?: string | null;
+  createdAt: string;
+}
+
+export interface ReaderMemoryHit {
+  chapterIndex: number;
+  chapterTitle: string;
+  sentenceGlobalIndex: number;
+  excerpt: string;
+}
+
+export interface ReaderMemoryResult {
+  query: string;
+  totalMentionsSoFar: number;
+  firstMention?: ReaderMemoryHit | null;
+  recentMentions: ReaderMemoryHit[];
+}
+
 export interface Book {
   id: string;
   title: string;
@@ -59,6 +94,7 @@ export interface Book {
   currentChapterIndex: number;
   currentSentenceIndex: number;
   bookmarks: BookBookmark[];
+  highlights?: BookHighlight[];
   isSample: boolean;
 }
 
@@ -77,6 +113,9 @@ export interface SynthesisRequest {
   speed: number;
   previousText?: string;
   nextText?: string;
+  isDialogue?: boolean;
+  blendVoiceId?: string;
+  blendRatio?: number;
 }
 
 export interface SynthesisPayload {
@@ -160,6 +199,11 @@ export interface TtsConfiguration {
   speechRate: number;
   enableAudioCache: boolean;
   lookAheadCount: number;
+  theaterDialogueEnabled: boolean;
+  dialogueOnnxPackId: string;
+  kokoroBlendPackId: string;
+  kokoroBlendRatio: number;
+  adaptiveProsodyPacing: boolean;
 }
 
 const KOKORO_MODEL_URL =
@@ -358,7 +402,79 @@ export interface ReaderPreferences {
   maxWidth: number;
   justifyText: boolean;
   highlightWordLevel: boolean;
+  pageTurnMode: ReaderPageTurnMode;
+  extraDimLevel: number;
+  immersiveTapToHide: boolean;
+  volumeKeysTurnPages: boolean;
 }
+
+export interface AmbientSoundConfig {
+  preset: AmbientPresetId;
+  volume: number;
+  autoDuck: boolean;
+  playOnlyWhileNarrating: boolean;
+  adaptiveChapterMood: boolean;
+  customTrackName: string | null;
+  customTrackDataUrl: string | null;
+}
+
+export interface AmbientPresetMeta {
+  id: AmbientPresetId;
+  name: string;
+  subtitle: string;
+  badge: string;
+}
+
+export const AMBIENT_PRESETS: AmbientPresetMeta[] = [
+  {
+    id: 'off',
+    name: 'Sin fondo',
+    subtitle: 'Solo la voz pura del narrador',
+    badge: 'Silencio',
+  },
+  {
+    id: 'mystery',
+    name: 'Misterio Nocturno',
+    subtitle: 'Cuerdas graves lentas y bruma sutil',
+    badge: 'Thriller',
+  },
+  {
+    id: 'rain_library',
+    name: 'Biblioteca Lluviosa',
+    subtitle: 'Lluvia suave contra el cristal antiguo',
+    badge: 'Lectura',
+  },
+  {
+    id: 'fireplace',
+    name: 'Chimenea Cálida',
+    subtitle: 'Brasas lentas de refugio invernal',
+    badge: 'Clásico',
+  },
+  {
+    id: 'piano_nocturne',
+    name: 'Piano Nocturno',
+    subtitle: 'Notas de fieltro lentas y minimalistas',
+    badge: 'Melódico',
+  },
+  {
+    id: 'fantasy',
+    name: 'Bosque Etéreo',
+    subtitle: 'Armónicos modales y brisa lejana',
+    badge: 'Fantasía',
+  },
+  {
+    id: 'cosmos',
+    name: 'Órbita Profunda',
+    subtitle: ' Textura espacial cálida sin estridencia',
+    badge: 'Sci-Fi',
+  },
+  {
+    id: 'custom',
+    name: 'Tu Audio (MP3/WAV)',
+    subtitle: 'Bucle propio con filtro Vocal Pocket',
+    badge: 'Personal',
+  },
+];
 
 export interface AudioCacheStats {
   entryCount: number;
@@ -380,6 +496,8 @@ export interface AudiobookPlaybackState {
   usedCache: boolean;
   hasNativeAlignment: boolean;
   activeProviderLabel: string;
+  activeVoiceRole?: 'narrator' | 'dialogue';
+  activeAmbientPreset?: AmbientPresetId;
   sleepTimerMode: SleepTimerMode;
   sleepSecondsRemaining: number | null;
   errorMessage: string | null;
@@ -495,6 +613,11 @@ export const DEFAULT_TTS_CONFIG: TtsConfiguration = {
   speechRate: 1.0,
   enableAudioCache: true,
   lookAheadCount: 3,
+  theaterDialogueEnabled: false,
+  dialogueOnnxPackId: 'kokoro_es_em_alex',
+  kokoroBlendPackId: '',
+  kokoroBlendRatio: 0,
+  adaptiveProsodyPacing: true,
 };
 
 export const DEFAULT_NARRATION_RULES: NarrationRules = {
@@ -542,4 +665,18 @@ export const DEFAULT_READER_PREFS: ReaderPreferences = {
   maxWidth: 720,
   justifyText: false,
   highlightWordLevel: true,
+  pageTurnMode: 'curl',
+  extraDimLevel: 0,
+  immersiveTapToHide: true,
+  volumeKeysTurnPages: true,
+};
+
+export const DEFAULT_AMBIENT_CONFIG: AmbientSoundConfig = {
+  preset: 'off',
+  volume: 0.28,
+  autoDuck: true,
+  playOnlyWhileNarrating: true,
+  adaptiveChapterMood: false,
+  customTrackName: null,
+  customTrackDataUrl: null,
 };

@@ -338,6 +338,74 @@ mod tests {
         assert!(!manager.is_installed("kokoro_es_em_alex"));
         assert!(!shared_model.exists());
     }
+
+    #[test]
+    fn reader_memory_xray_mood_and_kokoro_style_blending_work() {
+        use crate::documents::parsers::parse_plain_text;
+        use crate::documents::xray::{query_reader_memory, suggest_chapter_ambient_mood};
+        use crate::models::BookFormat;
+        use crate::tts::local_onnx::blend_kokoro_style_vectors;
+
+        let primary = vec![1.0f32; 256];
+        let secondary = vec![3.0f32; 256];
+        let blended = blend_kokoro_style_vectors(&primary, &secondary, 0.25);
+        assert_eq!(blended.len(), 256);
+        assert!((blended[0] - 1.5).abs() < 1e-6);
+
+        let manuscript = "\
+## Capítulo 1: La llegada
+Elena abrió el cuaderno antiguo junto al faro. El cuaderno tenía mapas astronómicos.
+
+## Capítulo 2: El secreto final
+Elena descubrió que el capitán era su hermano perdido en la niebla.";
+
+        let book = parse_plain_text(
+            "mem-book",
+            manuscript,
+            "Crónica del Faro",
+            BookFormat::Markdown,
+        )
+        .unwrap();
+
+        // Sentence indices:
+        // 0: Capítulo 1: La llegada
+        // 1: Elena abrió el cuaderno antiguo junto al faro.
+        // 2: El cuaderno tenía mapas astronómicos.
+        // 3: Capítulo 2: El secreto final
+        // 4: Elena descubrió que el capitán era su hermano perdido en la niebla.
+        let safe_memory = query_reader_memory(&book, "Elena", 2);
+        assert_eq!(safe_memory.total_mentions_so_far, 1);
+        assert_eq!(
+            safe_memory.first_mention.as_ref().unwrap().sentence_global_index,
+            1
+        );
+        assert!(safe_memory
+            .recent_mentions
+            .iter()
+            .all(|h| !h.excerpt.contains("hermano perdido")));
+
+        // Spoilers for "capitán" at sentence 2 must return 0 mentions!
+        let spoiler_blocked = query_reader_memory(&book, "capitán", 2);
+        assert_eq!(spoiler_blocked.total_mentions_so_far, 0);
+
+        // Once reader reaches sentence 4, "capitán" becomes visible
+        let unlocked = query_reader_memory(&book, "capitán", 4);
+        assert_eq!(unlocked.total_mentions_so_far, 1);
+
+        assert_eq!(
+            suggest_chapter_ambient_mood("La sombra del misterio avanzaba en silencio entre la niebla."),
+            "mystery"
+        );
+        assert_eq!(
+            suggest_chapter_ambient_mood("La nave cruzó la órbita del planeta hacia la galaxia lejana."),
+            "cosmos"
+        );
+        assert_eq!(
+            suggest_chapter_ambient_mood("La lluvia golpeaba el cristal de la biblioteca llena de manuscritos."),
+            "rain_library"
+        );
+    }
 }
+
 
 

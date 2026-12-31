@@ -83,6 +83,36 @@ pub struct BookBookmark {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BookHighlight {
+    pub id: String,
+    pub chapter_index: usize,
+    pub sentence_global_index: usize,
+    pub text: String,
+    pub color: String,
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderMemoryHit {
+    pub chapter_index: usize,
+    pub chapter_title: String,
+    pub sentence_global_index: usize,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderMemoryResult {
+    pub query: String,
+    pub total_mentions_so_far: usize,
+    pub first_mention: Option<ReaderMemoryHit>,
+    pub recent_mentions: Vec<ReaderMemoryHit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Book {
     pub id: String,
     pub title: String,
@@ -98,6 +128,8 @@ pub struct Book {
     pub current_chapter_index: usize,
     pub current_sentence_index: usize,
     pub bookmarks: Vec<BookBookmark>,
+    #[serde(default)]
+    pub highlights: Vec<BookHighlight>,
     pub is_sample: bool,
 }
 
@@ -141,6 +173,12 @@ pub struct SynthesisRequest {
     pub speed: f32,
     pub previous_text: Option<String>,
     pub next_text: Option<String>,
+    #[serde(default)]
+    pub is_dialogue: bool,
+    #[serde(default)]
+    pub blend_voice_id: Option<String>,
+    #[serde(default)]
+    pub blend_ratio: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,7 +259,11 @@ impl Default for NarrationRules {
 }
 
 fn default_onnx_pack_id() -> String {
-    "piper_es_mx_claude".to_string()
+    "kokoro_es_ef_dora".to_string()
+}
+
+fn default_dialogue_pack_id() -> String {
+    "kokoro_es_em_alex".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,6 +272,14 @@ pub struct TtsConfiguration {
     pub active_provider: TtsProviderKind,
     #[serde(default = "default_onnx_pack_id")]
     pub local_onnx_pack_id: String,
+    #[serde(default)]
+    pub theater_dialogue_enabled: bool,
+    #[serde(default = "default_dialogue_pack_id")]
+    pub dialogue_onnx_pack_id: String,
+    #[serde(default)]
+    pub kokoro_blend_pack_id: String,
+    #[serde(default)]
+    pub kokoro_blend_ratio: f32,
     pub eleven_labs_api_key: String,
     pub eleven_labs_model_id: String,
     pub eleven_labs_voice_id: String,

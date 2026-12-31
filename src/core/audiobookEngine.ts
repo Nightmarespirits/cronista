@@ -1,4 +1,5 @@
 import type {
+  AmbientSoundConfig,
   AudiobookPlaybackState,
   Book,
   BookSentence,
@@ -7,6 +8,8 @@ import type {
   SynthesisPayload,
   TtsConfiguration,
 } from '../types/cronista';
+import { DEFAULT_AMBIENT_CONFIG } from '../types/cronista';
+import { AmbientSoundscapeEngine } from './ambientEngine';
 import { cronistaBridge } from './bridge';
 import { getAllSentences } from './sampleBooks';
 
@@ -26,6 +29,7 @@ interface CronistaAndroidAudioBridge {
   ): boolean;
   stopNativeTts?(): void;
   setSystemBarsTheme?(bgHex: string, isDark: boolean): void;
+  setVolumeKeyPaging?(enabled: boolean): void;
   updateSession(
     title: string,
     chapter: string,
@@ -48,10 +52,14 @@ declare global {
  * Look-ahead audiobook orchestrator powering Cronista's playback:
  * - Drives native Rust ONNX Runtime (Kokoro-82M & Piper VITS) + ElevenLabs + OpenAI-compatible servers
  * - Drives native Android TextToSpeech (with word karaoke) or Web Speech API on desktop
+ * - Mixes psychoacoustic Web Audio background soundscapes with automatic narrator ducking
  * - Syncs with Android `CronistaMediaService` (MediaSession + WakeLock) and OS Media Session API
  */
 export class AudiobookEngine {
   private listeners = new Set<StateListener>();
+  private ambient = new AmbientSoundscapeEngine();
+  private ambientConfig: AmbientSoundConfig = { ...DEFAULT_AMBIENT_CONFIG };
+  private lastMoodChapterKey = '';
   private state: AudiobookPlaybackState = {
     bookId: null,
     isPlaying: false,
@@ -67,6 +75,8 @@ export class AudiobookEngine {
     usedCache: false,
     hasNativeAlignment: false,
     activeProviderLabel: 'ONNX Local · Kokoro-82M',
+    activeVoiceRole: 'narrator',
+    activeAmbientPreset: 'off',
     sleepTimerMode: 'off',
     sleepSecondsRemaining: null,
     errorMessage: null,
@@ -236,7 +246,12 @@ export class AudiobookEngine {
       config.elevenLabsVoiceId !== this.config.elevenLabsVoiceId ||
       config.genericVoiceEs !== this.config.genericVoiceEs ||
       config.genericVoiceEn !== this.config.genericVoiceEn ||
-      config.genericBaseUrl !== this.config.genericBaseUrl;
+      config.genericBaseUrl !== this.config.genericBaseUrl ||
+      config.theaterDialogueEnabled !== this.config.theaterDialogueEnabled ||
+      config.dialogueOnnxPackId !== this.config.dialogueOnnxPackId ||
+      config.kokoroBlendPackId !== this.config.kokoroBlendPackId ||
+      config.kokoroBlendRatio !== this.config.kokoroBlendRatio ||
+      config.adaptiveProsodyPacing !== this.config.adaptiveProsodyPacing;
 
     this.config = config;
     this.rules = rules;
@@ -252,6 +267,39 @@ export class AudiobookEngine {
     });
   }
 
+  updateAmbientConfig(ambientConfig: AmbientSoundConfig) {
+    this.ambientConfig = { ...ambientConfig };
+    this.ambient.updateConfig(this.ambientConfig);
+    if (this.ambientConfig.adaptiveChapterMood && this.currentBook) {
+      void this.refreshChapterMood(this.state.currentChapterIndex);
+    }
+    this.emit({
+      activeAmbientPreset: this.ambient.getEffectivePreset(),
+    });
+  }
+
+  private async refreshChapterMood(chapterIndex: number) {
+    if (!this.currentBook) return;
+    const key = `${this.currentBook.id}:${chapterIndex}`;
+    if (key === this.lastMoodChapterKey) return;
+    this.lastMoodChapterKey = key;
+    const chapter = this.currentBook.chapters[chapterIndex];
+    if (!chapter) return;
+    const sampleText = chapter.paragraphs
+      .slice(0, 12)
+      .map((p) => p.text)
+      .join(' ');
+    try {
+      const mood = await cronistaBridge.detectChapterMood(sampleText);
+      this.ambient.setChapterSuggestedMood(mood);
+      this.emit({
+        activeAmbientPreset: this.ambient.getEffectivePreset(),
+      });
+    } catch {
+      // Ignore mood detection errors
+    }
+  }
+
   loadBook(book: Book) {
     if (this.currentBook?.id === book.id) {
       this.currentBook = book;
@@ -259,20 +307,24 @@ export class AudiobookEngine {
     }
     this.stop();
     this.currentBook = book;
+    this.lastMoodChapterKey = '';
     this.sentences = getAllSentences(book);
     const idx = Math.min(
       Math.max(0, book.currentSentenceIndex),
       Math.max(0, this.sentences.length - 1),
     );
+    const chIdx = this.sentences[idx]?.chapterIndex ?? 0;
+    void this.refreshChapterMood(chIdx);
     this.emit({
       bookId: book.id,
       isPlaying: false,
       isBuffering: false,
       currentSentenceIndex: idx,
-      currentChapterIndex: this.sentences[idx]?.chapterIndex ?? 0,
+      currentChapterIndex: chIdx,
       activeCharStart: -1,
       activeCharEnd: -1,
       activeProviderLabel: this.describeProvider(),
+      activeAmbientPreset: this.ambient.getEffectivePreset(),
       errorMessage: null,
     });
   }
@@ -282,6 +334,7 @@ export class AudiobookEngine {
     const target = Math.min(Math.max(0, sentenceIndex), this.sentences.length - 1);
     const token = ++this.playbackToken;
     this.stopActiveOutput();
+    this.ambient.setNarratorState(true, false);
 
     this.emit({
       isPlaying: true,
@@ -291,6 +344,7 @@ export class AudiobookEngine {
       activeCharStart: -1,
       activeCharEnd: -1,
       activeProviderLabel: this.describeProvider(),
+      activeAmbientPreset: this.ambient.getEffectivePreset(),
       errorMessage: null,
     });
 
@@ -308,6 +362,7 @@ export class AudiobookEngine {
   pause() {
     this.playbackToken++;
     this.stopActiveOutput();
+    this.ambient.setNarratorState(false, false);
     this.emit({ isPlaying: false, isBuffering: false });
   }
 
@@ -315,6 +370,7 @@ export class AudiobookEngine {
     this.playbackToken++;
     this.prefetchQueue.clear();
     this.stopActiveOutput();
+    this.ambient.setNarratorState(false, false);
     this.emit({
       isPlaying: false,
       isBuffering: false,
@@ -525,6 +581,8 @@ export class AudiobookEngine {
   private async runLoop(startIndex: number, token: number) {
     let idx = startIndex;
     const initialChapter = this.sentences[startIndex].chapterIndex;
+    let currentChapter = initialChapter;
+    void this.refreshChapterMood(currentChapter);
 
     while (idx < this.sentences.length && token === this.playbackToken) {
       const sentence = this.sentences[idx];
@@ -539,6 +597,12 @@ export class AudiobookEngine {
         return;
       }
 
+      if (sentence.chapterIndex !== currentChapter) {
+        currentChapter = sentence.chapterIndex;
+        void this.refreshChapterMood(currentChapter);
+      }
+
+      this.ambient.setNarratorState(true, false);
       this.onProgress(this.currentBook.id, sentence.chapterIndex, sentence.globalIndex);
       const speakable = await cronistaBridge.normalizeSentence(
         sentence.text,
@@ -551,6 +615,11 @@ export class AudiobookEngine {
         continue;
       }
 
+      const activeVoiceRole =
+        sentence.isDialogue && this.config.theaterDialogueEnabled
+          ? 'dialogue'
+          : 'narrator';
+
       this.emit({
         isPlaying: true,
         isBuffering: this.config.activeProvider !== 'system_native',
@@ -558,6 +627,8 @@ export class AudiobookEngine {
         currentChapterIndex: sentence.chapterIndex,
         activeCharStart: -1,
         activeCharEnd: -1,
+        activeVoiceRole,
+        activeAmbientPreset: this.ambient.getEffectivePreset(),
         errorMessage: null,
       });
 
@@ -595,6 +666,7 @@ export class AudiobookEngine {
         }
       } catch (err) {
         if (token !== this.playbackToken) return;
+        this.ambient.setNarratorState(false, false);
         this.emit({
           isPlaying: false,
           isBuffering: false,
@@ -607,6 +679,7 @@ export class AudiobookEngine {
 
       const next = this.sentences[idx + 1];
       if (sentence.isHeading && this.rules.headingPauseMs > 0) {
+        this.ambient.setNarratorState(true, true);
         await delay(this.rules.headingPauseMs);
       } else if (
         next &&
@@ -620,6 +693,7 @@ export class AudiobookEngine {
     }
 
     if (token === this.playbackToken) {
+      this.ambient.setNarratorState(false, false);
       this.emit({
         isPlaying: false,
         isBuffering: false,
@@ -667,6 +741,16 @@ export class AudiobookEngine {
     return this.synthesizeSentenceIndex(idx);
   }
 
+  private computeProsodicSpeed(sentence: BookSentence): number {
+    if (!this.config.adaptiveProsodyPacing) return 1.0;
+    if (sentence.isHeading) return 0.93;
+    if (sentence.isDialogue) {
+      return /[!?¡¿]/.test(sentence.text) ? 1.02 : 0.98;
+    }
+    if (sentence.text.length > 180) return 0.97;
+    return 1.0;
+  }
+
   private async synthesizeSentenceIndex(idx: number): Promise<SynthesisPayload> {
     const sentence = this.sentences[idx];
     const lang = this.currentBook?.language ?? 'es';
@@ -679,9 +763,13 @@ export class AudiobookEngine {
       text: cleanText,
       language: lang,
       voiceId: this.resolveVoiceId(lang),
-      speed: 1.0,
+      speed: this.computeProsodicSpeed(sentence),
       previousText: idx > 0 ? this.sentences[idx - 1].text : undefined,
       nextText: idx + 1 < this.sentences.length ? this.sentences[idx + 1].text : undefined,
+      isDialogue: sentence.isDialogue,
+      blendVoiceId: this.config.kokoroBlendPackId || undefined,
+      blendRatio:
+        this.config.kokoroBlendRatio > 0 ? this.config.kokoroBlendRatio : undefined,
     });
   }
 
@@ -878,12 +966,14 @@ export class AudiobookEngine {
   }
 
   private async fadeOutAndPause() {
+    const ambientFade = this.ambient.fadeOut(900);
     if (this.activeAudio) {
       for (let v = 0.8; v >= 0; v -= 0.2) {
         this.activeAudio.volume = Math.max(0, v);
         await delay(180);
       }
     }
+    await ambientFade;
     this.pause();
   }
 

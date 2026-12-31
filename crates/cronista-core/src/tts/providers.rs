@@ -27,22 +27,45 @@ pub async fn synthesize_with_cache(
     cache: Option<&DiskAudioCache>,
     onnx_engine: Option<Arc<OnnxTtsEngine>>,
 ) -> Result<SynthesisPayload, CoreError> {
+    let mut effective_req = request.clone();
     let effective_onnx_pack = if config.active_provider == TtsProviderKind::LocalOnnx {
-        let raw_pref = if config.local_onnx_pack_id.trim().is_empty() {
+        let base_pref = if request.is_dialogue
+            && config.theater_dialogue_enabled
+            && !config.dialogue_onnx_pack_id.trim().is_empty()
+        {
+            config.dialogue_onnx_pack_id.trim()
+        } else if !request.voice_id.trim().is_empty()
+            && (request.voice_id.starts_with("kokoro_") || request.voice_id.starts_with("piper_"))
+        {
+            request.voice_id.trim()
+        } else if config.local_onnx_pack_id.trim().is_empty() {
             "kokoro_es_ef_dora"
         } else {
             config.local_onnx_pack_id.trim()
         };
-        onnx_engine
+
+        let resolved = onnx_engine
             .as_ref()
-            .map(|e| e.manager().resolve_pack_for_language(raw_pref, &request.language))
-            .unwrap_or_else(|| raw_pref.to_string())
+            .map(|e| e.manager().resolve_pack_for_language(base_pref, &request.language))
+            .unwrap_or_else(|| base_pref.to_string());
+
+        // Apply Kokoro Voice Alchemy blend if configured and not overridden per-request
+        if effective_req.blend_voice_id.is_none()
+            && !request.is_dialogue
+            && config.kokoro_blend_ratio > 0.01
+            && !config.kokoro_blend_pack_id.trim().is_empty()
+        {
+            effective_req.blend_voice_id = Some(config.kokoro_blend_pack_id.trim().to_string());
+            effective_req.blend_ratio = Some(config.kokoro_blend_ratio);
+        }
+
+        resolved
     } else {
         String::new()
     };
 
-    let namespace = build_cache_namespace(config, request, &effective_onnx_pack);
-    let cache_key = DiskAudioCache::compute_key(&namespace, &request.text);
+    let namespace = build_cache_namespace(config, &effective_req, &effective_onnx_pack);
+    let cache_key = DiskAudioCache::compute_key(&namespace, &effective_req.text);
 
     if config.enable_audio_cache {
         if let Some(disk_cache) = cache {
@@ -59,17 +82,17 @@ pub async fn synthesize_with_cache(
                 message: "Motor ONNX local no inicializado en este entorno.".into(),
             })?;
             let pack_id = effective_onnx_pack;
-            let req_cloned = request.clone();
-            tokio::task::spawn_blocking(move || engine.synthesize(&pack_id, &req_cloned))
+            let req_for_onnx = effective_req.clone();
+            tokio::task::spawn_blocking(move || engine.synthesize(&pack_id, &req_for_onnx))
                 .await
                 .map_err(|e| CoreError::TtsProvider {
                     status: 500,
                     message: format!("Error interno en hilo ONNX: {e}"),
                 })??
         }
-        TtsProviderKind::ElevenLabs => synthesize_elevenlabs(config, request).await?,
+        TtsProviderKind::ElevenLabs => synthesize_elevenlabs(config, &effective_req).await?,
         TtsProviderKind::OpenaiCompatible => {
-            synthesize_openai_compatible(config, request).await?
+            synthesize_openai_compatible(config, &effective_req).await?
         }
         TtsProviderKind::SystemNative => {
             return Err(CoreError::TtsProvider {
@@ -95,8 +118,12 @@ fn build_cache_namespace(
 ) -> String {
     match config.active_provider {
         TtsProviderKind::LocalOnnx => format!(
-            "local_onnx_v2::{}::{}",
-            effective_onnx_pack, req.language
+            "local_onnx_v2::{}::{}::{}::{:.2}::{:.2}",
+            effective_onnx_pack,
+            req.language,
+            req.blend_voice_id.as_deref().unwrap_or(""),
+            req.blend_ratio.unwrap_or(0.0),
+            req.speed
         ),
         TtsProviderKind::ElevenLabs => format!(
             "elevenlabs::{}::{}::{:.2}::{:.2}",

@@ -9,11 +9,13 @@ import { cronistaBridge } from './core/bridge';
 import { createSampleBooks } from './core/sampleBooks';
 import { cronistaStorage } from './core/storage';
 import type {
+  AmbientSoundConfig,
   AudioCacheStats,
   AudiobookPlaybackState,
   Book,
   BookSentence,
   CronistaThemeMode,
+  HighlightColor,
   NarrationRules,
   OnnxVoicePack,
   ReaderPreferences,
@@ -22,6 +24,7 @@ import type {
 } from './types/cronista';
 import {
   BUILTIN_ONNX_PACKS,
+  DEFAULT_AMBIENT_CONFIG,
   DEFAULT_ELEVENLABS_VOICES,
   DEFAULT_NARRATION_RULES,
   DEFAULT_READER_PREFS,
@@ -39,6 +42,8 @@ export default function App() {
   const [ttsConfig, setTtsConfig] = useState<TtsConfiguration>(DEFAULT_TTS_CONFIG);
   const [rules, setRules] = useState<NarrationRules>(DEFAULT_NARRATION_RULES);
   const [prefs, setPrefs] = useState<ReaderPreferences>(DEFAULT_READER_PREFS);
+  const [ambientConfig, setAmbientConfig] =
+    useState<AmbientSoundConfig>(DEFAULT_AMBIENT_CONFIG);
   const [onnxPacks, setOnnxPacks] = useState<OnnxVoicePack[]>(BUILTIN_ONNX_PACKS);
   const [elevenVoices, setElevenVoices] = useState<VoiceProfile[]>(
     DEFAULT_ELEVENLABS_VOICES,
@@ -100,23 +105,33 @@ export default function App() {
     const unsub = engineRef.current!.subscribe(setPlayback);
 
     void (async () => {
-      const [loadedBooks, loadedTts, loadedRules, loadedPrefs, stats, packs] =
-        await Promise.all([
-          cronistaStorage.loadBooks(),
-          cronistaStorage.loadTtsConfig(),
-          cronistaStorage.loadNarrationRules(),
-          cronistaStorage.loadReaderPrefs(),
-          cronistaBridge.getCacheStats(),
-          cronistaBridge.listOnnxVoicePacks(),
-        ]);
+      const [
+        loadedBooks,
+        loadedTts,
+        loadedRules,
+        loadedPrefs,
+        loadedAmbient,
+        stats,
+        packs,
+      ] = await Promise.all([
+        cronistaStorage.loadBooks(),
+        cronistaStorage.loadTtsConfig(),
+        cronistaStorage.loadNarrationRules(),
+        cronistaStorage.loadReaderPrefs(),
+        cronistaStorage.loadAmbientConfig(),
+        cronistaBridge.getCacheStats(),
+        cronistaBridge.listOnnxVoicePacks(),
+      ]);
 
       setBooks(loadedBooks);
       setTtsConfig(loadedTts);
       setRules(loadedRules);
       setPrefs(loadedPrefs);
+      setAmbientConfig(loadedAmbient);
       setCacheStats(stats);
       setOnnxPacks(packs);
       engineRef.current!.updateConfig(loadedTts, loadedRules);
+      engineRef.current!.updateAmbientConfig(loadedAmbient);
 
       if (loadedBooks.length > 0) {
         setActiveBookId(loadedBooks[0].id);
@@ -188,6 +203,12 @@ export default function App() {
     void cronistaStorage.saveReaderPrefs(next);
   };
 
+  const handleUpdateAmbientConfig = (next: AmbientSoundConfig) => {
+    setAmbientConfig(next);
+    engineRef.current!.updateAmbientConfig(next);
+    void cronistaStorage.saveAmbientConfig(next);
+  };
+
   const handleToggleBookmark = (sentence: BookSentence) => {
     if (!activeBook) return;
     const exists = activeBook.bookmarks.some(
@@ -212,12 +233,39 @@ export default function App() {
     void cronistaStorage.saveBook(updated);
   };
 
+  const handleSetHighlight = (
+    sentence: BookSentence,
+    color: HighlightColor | null,
+  ) => {
+    if (!activeBook) return;
+    const existing = (activeBook.highlights ?? []).filter(
+      (h) => h.sentenceGlobalIndex !== sentence.globalIndex,
+    );
+    const nextHighlights = color
+      ? [
+          {
+            id: `hl_${Date.now()}`,
+            chapterIndex: sentence.chapterIndex,
+            sentenceGlobalIndex: sentence.globalIndex,
+            text: sentence.text,
+            color,
+            createdAt: new Date().toISOString(),
+          },
+          ...existing,
+        ]
+      : existing;
+    const updated: Book = { ...activeBook, highlights: nextHighlights };
+    setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    void cronistaStorage.saveBook(updated);
+  };
+
   if (view === 'reader' && activeBook) {
     return (
       <ReaderView
         book={activeBook}
         playback={playback}
         prefs={prefs}
+        ambientConfig={ambientConfig}
         onBack={() => setView('library')}
         onOpenVoiceStudio={() => setView('studio')}
         onTogglePlay={() => engineRef.current!.togglePlayPause()}
@@ -232,7 +280,9 @@ export default function App() {
         }}
         onSetSleepTimer={(mode) => engineRef.current!.setSleepTimer(mode)}
         onToggleBookmark={handleToggleBookmark}
+        onSetHighlight={handleSetHighlight}
         onUpdatePrefs={handleUpdatePrefs}
+        onUpdateAmbientConfig={handleUpdateAmbientConfig}
         onExportChapter={(chapterIndex, onProgress) =>
           engineRef.current!.exportChapterAudiobook(chapterIndex, onProgress)
         }

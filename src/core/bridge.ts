@@ -2,10 +2,13 @@ import { invoke } from '@tauri-apps/api/core';
 import JSZip from 'jszip';
 
 import type {
+  AmbientPresetId,
   AudioCacheStats,
   Book,
   NarrationRules,
   OnnxVoicePack,
+  ReaderMemoryHit,
+  ReaderMemoryResult,
   SynthesisPayload,
   SynthesisRequest,
   TtsConfiguration,
@@ -155,6 +158,29 @@ export const cronistaBridge = {
       });
     }
     return concatenateWavChunksClient(wavChunksBase64, gapMs);
+  },
+
+  async searchReaderMemory(
+    book: Book,
+    query: string,
+    upToSentenceIndex: number,
+  ): Promise<ReaderMemoryResult> {
+    if (isTauriRuntime()) {
+      return invoke<ReaderMemoryResult>('search_reader_memory', {
+        book,
+        query,
+        upToSentenceIndex,
+      });
+    }
+    return queryReaderMemoryClient(book, query, upToSentenceIndex);
+  },
+
+  async detectChapterMood(chapterText: string): Promise<AmbientPresetId> {
+    if (isTauriRuntime()) {
+      const mood = await invoke<string>('detect_chapter_mood', { chapterText });
+      return mood as AmbientPresetId;
+    }
+    return suggestChapterAmbientMoodClient(chapterText);
   },
 };
 
@@ -538,6 +564,7 @@ async function importDocumentInBrowser(
       currentChapterIndex: 0,
       currentSentenceIndex: 0,
       bookmarks: [],
+      highlights: [],
       isSample: false,
     };
   }
@@ -570,6 +597,95 @@ async function importDocumentInBrowser(
     currentChapterIndex: 0,
     currentSentenceIndex: 0,
     bookmarks: [],
+    highlights: [],
     isSample: false,
   };
 }
+
+/**
+ * Anti-spoiler Reader Memory ("Memoria del Lector") client engine:
+ * Searches strictly up to `upToSentenceIndex` so future twists are never leaked.
+ */
+export function queryReaderMemoryClient(
+  book: Book,
+  query: string,
+  upToSentenceIndex: number,
+): ReaderMemoryResult {
+  const needle = query.trim();
+  if (needle.length < 2) {
+    return {
+      query: needle,
+      totalMentionsSoFar: 0,
+      firstMention: null,
+      recentMentions: [],
+    };
+  }
+
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wordRe = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu');
+  const hits: ReaderMemoryHit[] = [];
+
+  for (const chapter of book.chapters) {
+    for (const paragraph of chapter.paragraphs) {
+      for (const sentence of paragraph.sentences) {
+        if (sentence.globalIndex > upToSentenceIndex) break;
+        if (wordRe.test(sentence.text)) {
+          hits.push({
+            chapterIndex: chapter.index,
+            chapterTitle: chapter.title,
+            sentenceGlobalIndex: sentence.globalIndex,
+            excerpt: sentence.text,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    query: needle,
+    totalMentionsSoFar: hits.length,
+    firstMention: hits[0] ?? null,
+    recentMentions: hits.slice().reverse().slice(0, 4),
+  };
+}
+
+export function suggestChapterAmbientMoodClient(chapterText: string): AmbientPresetId {
+  const lower = chapterText.toLowerCase();
+  const count = (terms: string[]) =>
+    terms.reduce((acc, term) => acc + (lower.split(term).length - 1), 0);
+
+  const scores: Array<[AmbientPresetId, number]> = [
+    [
+      'mystery',
+      count([
+        'sombra', 'crimen', 'misterio', 'secreto', 'oscur', 'sangre', 'silencio',
+        'susurr', 'niebla', 'miedo', 'shadow', 'murder', 'mystery', 'dark', 'fog',
+      ]),
+    ],
+    [
+      'cosmos',
+      count([
+        'estrella', 'órbita', 'galaxia', 'nave', 'cosmos', 'planeta', 'espacio',
+        'cuántic', 'star', 'orbit', 'galaxy', 'spacecraft', 'planet', 'quantum',
+      ]),
+    ],
+    [
+      'fantasy',
+      count([
+        'espada', 'reino', 'dragón', 'bosque', 'magia', 'hechizo', 'trono',
+        'castillo', 'sword', 'kingdom', 'dragon', 'forest', 'magic', 'castle',
+      ]),
+    ],
+    [
+      'rain_library',
+      count([
+        'lluvia', 'tormenta', 'ventana', 'cristal', 'biblioteca', 'archivo',
+        'manuscrito', 'rain', 'storm', 'window', 'library', 'manuscript',
+      ]),
+    ],
+  ];
+
+  scores.sort((a, b) => b[1] - a[1]);
+  return scores[0][1] >= 2 ? scores[0][0] : 'fireplace';
+}
+

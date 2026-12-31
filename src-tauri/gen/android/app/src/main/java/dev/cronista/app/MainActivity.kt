@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
@@ -47,6 +48,26 @@ class MainActivity : TauriActivity() {
         webView.addJavascriptInterface(bridge, "CronistaAndroidAudio")
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (CronistaAudioBridge.volumeKeyPagingEnabled && !CronistaMediaService.isRunning) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        CronistaAudioBridge.dispatchVolumePage("prev")
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        CronistaAudioBridge.dispatchVolumePage("next")
+                    }
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun applySystemBarsTheme(bgHex: String, isDark: Boolean) {
         val colorInt = try {
             Color.parseColor(bgHex)
@@ -65,6 +86,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        CronistaAudioBridge.volumeKeyPagingEnabled = false
         audioBridge?.shutdown()
         audioBridge = null
         super.onDestroy()

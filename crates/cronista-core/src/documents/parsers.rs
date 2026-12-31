@@ -199,6 +199,7 @@ pub fn parse_epub(id: &str, bytes: &[u8], fallback_title: &str) -> Result<Book, 
         current_chapter_index: 0,
         current_sentence_index: 0,
         bookmarks: Vec::new(),
+        highlights: Vec::new(),
         is_sample: false,
     })
 }
@@ -260,6 +261,7 @@ pub fn parse_pdf(id: &str, bytes: &[u8], fallback_title: &str) -> Result<Book, C
         current_chapter_index: 0,
         current_sentence_index: 0,
         bookmarks: Vec::new(),
+        highlights: Vec::new(),
         is_sample: false,
     })
 }
@@ -386,6 +388,7 @@ pub fn parse_docx(id: &str, bytes: &[u8], fallback_title: &str) -> Result<Book, 
         current_chapter_index: 0,
         current_sentence_index: 0,
         bookmarks: Vec::new(),
+        highlights: Vec::new(),
         is_sample: false,
     })
 }
@@ -525,6 +528,7 @@ pub fn parse_plain_text(
         current_chapter_index: 0,
         current_sentence_index: 0,
         bookmarks: Vec::new(),
+        highlights: Vec::new(),
         is_sample: false,
     })
 }

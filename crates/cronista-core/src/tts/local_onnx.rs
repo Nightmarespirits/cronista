@@ -693,6 +693,17 @@ impl OnnxTtsEngine {
             }
             LoadedModelConfig::Piper(_) => None,
         };
+        let kokoro_blend_bytes = match (&model.config, request.blend_voice_id.as_deref()) {
+            (LoadedModelConfig::Kokoro { .. }, Some(blend_id))
+                if !blend_id.trim().is_empty()
+                    && blend_id.trim() != pack_id
+                    && self.manager.voice_embedding_path(blend_id.trim()).is_file() =>
+            {
+                std::fs::read(self.manager.voice_embedding_path(blend_id.trim())).ok()
+            }
+            _ => None,
+        };
+        let blend_ratio = request.blend_ratio.unwrap_or(0.0).clamp(0.0, 1.0);
 
         let mut sample_rate = KOKORO_SAMPLE_RATE;
         let mut speech_samples: Vec<f32> = Vec::new();
@@ -710,6 +721,8 @@ impl OnnxTtsEngine {
                     &mut model.session,
                     vocab,
                     kokoro_voice_bytes.as_deref().unwrap_or(&[]),
+                    kokoro_blend_bytes.as_deref(),
+                    blend_ratio,
                     &phonemes,
                     request.speed,
                 )?,
@@ -930,10 +943,26 @@ fn run_piper_inference(
     Ok((samples.to_vec(), config.audio.sample_rate.max(16_000)))
 }
 
+/// Linearly blends two 256-dim Kokoro-82M voice style embeddings (`0.0 = 100% primary`, `1.0 = 100% secondary`).
+pub fn blend_kokoro_style_vectors(primary: &[f32], secondary: &[f32], ratio: f32) -> Vec<f32> {
+    let r = ratio.clamp(0.0, 1.0);
+    if r <= 0.001 || primary.len() != secondary.len() {
+        return primary.to_vec();
+    }
+    let inv = 1.0 - r;
+    primary
+        .iter()
+        .zip(secondary.iter())
+        .map(|(&a, &b)| a * inv + b * r)
+        .collect()
+}
+
 fn run_kokoro_inference(
     session: &mut Session,
     vocab: &HashMap<String, i64>,
     voice_bytes: &[u8],
+    blend_voice_bytes: Option<&[u8]>,
+    blend_ratio: f32,
     phonemes: &[String],
     speed: f32,
 ) -> Result<(Vec<f32>, u32), CoreError> {
@@ -941,7 +970,13 @@ fn run_kokoro_inference(
     let seq_len = input_ids.len();
     // Style row corresponds to the phoneme count without the 2 boundary pads
     let phoneme_count = seq_len.saturating_sub(2);
-    let style_vec = parse_kokoro_style_vector(voice_bytes, phoneme_count)?;
+    let primary_style = parse_kokoro_style_vector(voice_bytes, phoneme_count)?;
+    let style_vec = if let Some(sec_bytes) = blend_voice_bytes.filter(|_| blend_ratio > 0.001) {
+        let sec_style = parse_kokoro_style_vector(sec_bytes, phoneme_count)?;
+        blend_kokoro_style_vectors(&primary_style, &sec_style, blend_ratio)
+    } else {
+        primary_style
+    };
 
     let ids_tensor = Tensor::from_array(([1usize, seq_len], input_ids)).map_err(|e| {
         CoreError::TtsProvider {

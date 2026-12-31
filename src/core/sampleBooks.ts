@@ -140,6 +140,7 @@ export function createSampleBooks(): Book[] {
     currentChapterIndex: 0,
     currentSentenceIndex: 0,
     bookmarks: [],
+    highlights: [],
     isSample: true,
     chapters: buildChaptersFromRaw([
       {
@@ -207,6 +208,7 @@ export function createSampleBooks(): Book[] {
     currentChapterIndex: 0,
     currentSentenceIndex: 0,
     bookmarks: [],
+    highlights: [],
     isSample: true,
     chapters: buildChaptersFromRaw([
       {

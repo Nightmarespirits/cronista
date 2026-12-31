@@ -1,12 +1,14 @@
 import { openDB, type IDBPDatabase } from 'idb';
 
 import type {
+  AmbientSoundConfig,
   Book,
   NarrationRules,
   ReaderPreferences,
   TtsConfiguration,
 } from '../types/cronista';
 import {
+  DEFAULT_AMBIENT_CONFIG,
   DEFAULT_NARRATION_RULES,
   DEFAULT_READER_PREFS,
   DEFAULT_TTS_CONFIG,
@@ -39,7 +41,10 @@ export const cronistaStorage = {
   async loadBooks(): Promise<Book[]> {
     try {
       const db = await getDb();
-      const books = (await db.getAll(BOOKS_STORE)) as Book[];
+      const books = ((await db.getAll(BOOKS_STORE)) as Book[]).map((b) => ({
+        ...b,
+        highlights: b.highlights ?? [],
+      }));
       const seeded = await db.get(SETTINGS_STORE, 'seeded');
 
       if (books.length === 0 && !seeded) {
@@ -137,6 +142,27 @@ export const cronistaStorage = {
     try {
       const db = await getDb();
       await db.put(SETTINGS_STORE, prefs, 'readerPrefs');
+    } catch {
+      // Ignore
+    }
+  },
+
+  async loadAmbientConfig(): Promise<AmbientSoundConfig> {
+    try {
+      const db = await getDb();
+      const saved = (await db.get(SETTINGS_STORE, 'ambientConfig')) as
+        | Partial<AmbientSoundConfig>
+        | undefined;
+      return saved ? { ...DEFAULT_AMBIENT_CONFIG, ...saved } : DEFAULT_AMBIENT_CONFIG;
+    } catch {
+      return DEFAULT_AMBIENT_CONFIG;
+    }
+  },
+
+  async saveAmbientConfig(config: AmbientSoundConfig): Promise<void> {
+    try {
+      const db = await getDb();
+      await db.put(SETTINGS_STORE, config, 'ambientConfig');
     } catch {
       // Ignore
     }

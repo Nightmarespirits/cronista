@@ -911,3 +911,310 @@ select {
   font-size: 0.83rem;
   margin-bottom: 14px;
 }
+
+/* ==========================================================================
+   v0.2.0 — Paginated Book Engine (Apple 3D Curl, Google Slide, OLED Fade)
+   ========================================================================== */
+
+.reader-page.is-paginated {
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.reader-topbar {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+}
+
+.reader-page.is-immersive .reader-topbar {
+  transform: translateY(-105%);
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.reader-paged-stage {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 16px 96px;
+  position: relative;
+  touch-action: pan-y;
+}
+
+.reader-page.is-immersive .reader-paged-stage {
+  padding-top: 18px;
+  padding-bottom: 72px;
+}
+
+.reader-paged-frame {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: var(--canvas);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-soft), inset 14px 0 24px -18px rgba(0, 0, 0, 0.16);
+  padding: 22px 26px 14px;
+  overflow: hidden;
+  user-select: none;
+}
+
+@media (max-width: 600px) {
+  .reader-paged-stage {
+    padding: 6px 8px 88px;
+  }
+  .reader-paged-frame {
+    padding: 16px 18px 10px;
+    border-radius: 16px;
+  }
+}
+
+/* Realistic stacked paper edge accent on right side of paginated sheet */
+.reader-paged-frame::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  right: 0;
+  width: 5px;
+  background: repeating-linear-gradient(
+    to right,
+    transparent 0px,
+    transparent 1px,
+    var(--hairline) 1px,
+    var(--hairline) 2px
+  );
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.reader-paged-viewport {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+.reader-paged-track {
+  height: 100%;
+  column-fill: auto;
+  will-change: transform, opacity;
+}
+
+.reader-paged-track.mode-slide {
+  transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reader-paged-track.mode-slide.is-dragging {
+  transition: none;
+}
+
+.reader-paged-track.mode-fade {
+  transition: opacity 220ms ease;
+}
+
+.page-curl-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 12;
+  pointer-events: none;
+}
+
+.reader-paged-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  margin-top: 6px;
+  border-top: 1px solid var(--hairline);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  color: var(--ink-subtle);
+  z-index: 5;
+}
+
+.paged-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.71rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.paged-nav-btn:hover:not(:disabled) {
+  background: var(--surface-elevated);
+  color: var(--ink);
+}
+
+.paged-nav-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* Moon+ Extra Night Dimmer Overlay & Gesture Pill */
+.extra-night-dimmer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: #080502;
+  pointer-events: none;
+  transition: opacity 120ms linear;
+}
+
+.gesture-hud-pill {
+  position: fixed;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 65;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--canvas);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+  box-shadow: var(--shadow-float);
+  pointer-events: none;
+}
+
+.immersive-restore-btn {
+  position: fixed;
+  top: 12px;
+  right: 14px;
+  z-index: 36;
+  opacity: 0.72;
+}
+
+.immersive-restore-btn:hover {
+  opacity: 1;
+}
+
+/* 4-Color Editorial Sentence Highlights */
+.reader-sentence.hl-amber {
+  background: rgba(217, 119, 6, 0.22);
+  border-bottom: 2px solid rgba(217, 119, 6, 0.65);
+}
+
+.reader-sentence.hl-sage {
+  background: rgba(22, 163, 74, 0.19);
+  border-bottom: 2px solid rgba(22, 163, 74, 0.6);
+}
+
+.reader-sentence.hl-indigo {
+  background: rgba(79, 70, 229, 0.19);
+  border-bottom: 2px solid rgba(79, 70, 229, 0.6);
+}
+
+.reader-sentence.hl-crimson {
+  background: rgba(225, 29, 72, 0.18);
+  border-bottom: 2px solid rgba(225, 29, 72, 0.58);
+}
+
+.hl-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 140ms ease;
+}
+
+.hl-dot:hover,
+.hl-dot.active {
+  transform: scale(1.15);
+  border-color: var(--ink);
+}
+
+/* Page Turn Mode Selector Cards & Ambient Soundscape Grid */
+.mode-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.mode-card {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas);
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.mode-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mode-card-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mode-card-sub {
+  font-size: 0.71rem;
+  color: var(--ink-muted);
+}
+
+.ambient-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 460px) {
+  .ambient-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.voice-role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+

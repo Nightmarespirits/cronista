@@ -19,38 +19,45 @@ cronista/
 │           │   ├── parsers.rs           # Parsers nativos EPUB 2/3, PDF (lopdf), DOCX, Markdown, TXT
 │           │   ├── pdf_cleaner.rs       # Limpiador inteligente PDF: headers/footers, paginación, guiones y costura entre páginas
 │           │   ├── sentence_splitter.rs # Divisor ES/EN con abreviaturas y detección de diálogos
-│           │   └── text_normalizer.rs   # Diccionario Regex, salto de citas [1] y URLs
+│           │   ├── text_normalizer.rs   # Diccionario Regex, salto de citas [1] y URLs
+│           │   └── xray.rs              # Memoria del Lector Sin Spoilers + clasificador léxico de atmósfera por capítulo
 │           └── tts/
-│               ├── local_onnx.rs        # Motor ONNX Runtime nativo (ort 2.0): Kokoro-82M (24 kHz) y Piper VITS ES/EN offline
+│               ├── local_onnx.rs        # Motor ONNX Runtime nativo (ort 2.0): Kokoro-82M (24 kHz + Alquimia 256-dim) y Piper VITS ES/EN offline
 │               ├── spanish_g2p.rs       # Conversor IPA Español/Inglés puro en Rust + tokenizadores Kokoro & Piper (sin espeak-ng)
-│               ├── providers.rs         # Router HTTP sin CORS: ONNX Local, ElevenLabs (/with-timestamps + prosodia) y API Genérica
+│               ├── providers.rs         # Router HTTP sin CORS: ONNX Local, Modo Teatro Multivoz, ElevenLabs y API Genérica
 │               ├── audio_cache.rs       # Caché SHA-256 en disco (reutiliza audio y ahorra créditos API)
 │               ├── word_aligner.rs      # Alineación exacta carácter->palabra y estimador silábico-prosódico
 │               └── wav_encoder.rs       # Codificador WAV PCM 16-bit y concatenador de capítulos
 ├── src-tauri/                 # Contenedor Tauri v2 (Android, iOS, Desktop) y comandos IPC tipados
 │   └── gen/android/app/src/main/java/dev/cronista/app/
-│       ├── CronistaMediaService.kt      # Foreground Service Android: MediaSessionCompat, pantalla de bloqueo, WakeLock y AudioFocus
-│       ├── CronistaAudioBridge.kt       # Puente JS <-> Kotlin (window.CronistaAndroidAudio + eventos cronista-media-action)
-│       └── MainActivity.kt              # Registro del puente de audio y permisos de notificación Android 13+
+│       ├── CronistaMediaService.kt      # Foreground Service Android: MediaSessionCompat, pantalla de bloqueo y WakeLock
+│       ├── CronistaAudioBridge.kt       # Puente JS <-> Kotlin (Android TextToSpeech nativo + control de barras y botones de volumen)
+│       └── MainActivity.kt              # Insets seguros Android 12-16, paso de página con volumen y permisos de notificación
 └── src/                       # Interfaz editorial en React + TypeScript + Vanilla CSS
-    ├── core/                  # Bridge dual (Rust Tauri / Web Preview), AudiobookEngine con prefetching y storage IndexedDB
-    └── components/            # Estantería, Lector inmersivo con karaoke, Reproductor Audiolibro y Estudio de Voz
+    ├── core/                  # Bridge dual, AudiobookEngine, AmbientSoundscapeEngine (Web Audio Vocal Pocket) y storage IndexedDB
+    └── components/            # Estantería, Lector paginado 3D (PageCurlOverlay), Reproductor Audiolibro y Estudio de Voz
 ```
 
 ---
 
 ## Capacidades Clave
 
+- **Paso de Página Realista + Ergonomía Moon+ Reader Pro**:
+  - **4 modos de lectura**: **Hoja 3D Realista** (tipo Apple Books / Moon+ con sombra cilíndrica y sangrado sutil de tinta al arrastrar), **Deslizar Suave** (tipo Google Play Books a 60 fps), **Fundido Editorial** (OLED / E-Ink) y **Pergamino Continuo**, con **vuelta de hoja automática** sincronizada con la voz del narrador.
+  - **Gestos Moon+**: deslizamiento vertical en el borde izquierdo para **filtro nocturno extra** bajo el 0% de brillo físico, modo inmersivo a pantalla completa y **paso de página con botones físicos de volumen** en Android cuando el audio está en pausa.
+- **Música de Fondo Susurrada y Mezcla Psicoacústica (*Vocal Pocket*)**:
+  - **6 atmósferas procedurales 100% offline (`0 MB`)** (*Misterio Nocturno*, *Biblioteca Lluviosa*, *Chimenea Cálida*, *Piano Nocturno*, *Bosque Etéreo*, *Órbita Profunda*) + **importación de pistas propias (`.mp3`, `.ogg`, `.wav`)**.
+  - **Ecualización Vocal Pocket (`-8.5 dB @ 2.15 kHz`) + Auto-Ducking (`-3.5 dB`)**: esculpe espacio para las consonantes del narrador, adapta automáticamente la atmósfera al humor del capítulo y se funde suavemente junto con el Temporizador de Sueño.
+- **Modo Teatro Multivoz, Alquimia Kokoro-82M y Memoria Sin Spoilers**:
+  - **Modo Teatro Multivoz**: alterna automáticamente entre la voz del narrador y una segunda voz ONNX en diálogos literarios (`—`, `«…»`, `"…"`), con ritmo prosódico humano adaptativo.
+  - **Alquimia de Voces (256-dim)**: interpola tensores vectoriales de estilo de Kokoro-82M directamente en Rust para crear timbres personalizados.
+  - **Memoria del Lector Sin Spoilers (*X-Ray*) + Subrayados de 4 Colores**: mantén pulsada cualquier frase para subrayarla o consultar quién es un personaje buscando estrictamente hasta tu oración actual (`0% spoilers`).
 - **ONNX Open Source Nativo por Defecto ($0 · 100% Offline)** + **Extensible a cualquier proveedor**:
   - **Kokoro-82M v1.0 (24 kHz · Apache-2.0) en Rust (`ort 2.0`)**: inferencia neuronal local de calidad estudio con base cuantizada compartida de 92 MB y embeddings individuales de ~0.5 MB (`ef_dora`, `em_alex`, `af_heart`, `af_bella`, `bm_george`).
   - **Piper VITS (MIT) en Rust (`ort 2.0`)**: voces ultraligeras ES/EN (`es-MX` Claudia HD / Aldo, `es-ES` David, `es-AR` Daniela, `en-US` Lessac, `en-GB` Cori) con conversor **G2P IPA en Rust puro** (sin necesidad de `espeak-ng`).
-  - **Voz del Sistema** instantánea offline en Español e Inglés con karaoke nativo.
-  - **Conector Universal OpenAI-Compatible** desde Rust (sin CORS) con presets de 1 toque para **Kokoro-FastAPI (ES/EN)**, **Qwen3-TTS**, **OpenAI TTS** y **DeepInfra**.
-  - **ElevenLabs Nativo** usando `/v1/text-to-speech/{voice_id}/with-timestamps` + continuidad prosódica (`previous_text` / `next_text`) y sincronización de voces de cuenta.
-- **Reproducción en segundo plano nativa en Android**: servicio en primer plano (`CronistaMediaService`) con `MediaSessionCompat`, controles en pantalla de bloqueo y audífonos Bluetooth, pausa automática al desconectar auriculares (`ACTION_AUDIO_BECOMING_NOISY`), manejo de `AudioFocus` y `WakeLock` para narrar con la pantalla apagada.
-- **Exportación de capítulos a audiolibro (`.wav` / `.mp3`)**: sintetiza y une todas las oraciones del capítulo actual con pausas naturales (260 ms) reutilizando el caché SHA-256 para guardar un archivo descargable desde el Reproductor Audiolibro.
-- **Limpieza inteligente de documentos**: extrae y limpia **EPUB 2/3, PDF, DOCX, Markdown y TXT** eliminando cabeceras/pies repetitivos y números de página para lograr una narración continua tipo audiolibro.
-- **Experiencia de lectura moderna**: 4 temas editoriales (*Papel Marfil*, *Pergamino*, *Tinta Nocturna*, *OLED*), resaltado palabra por palabra, navegación libre con píldora *"Volver al narrador"*, temporizador de sueño (*Fin de capítulo* con *fade-out*) y diccionario Regex de pronunciación.
+  - **Voz del Sistema** instantánea offline en Español e Inglés con karaoke nativo en Android (`android.speech.tts.TextToSpeech`).
+  - **Conector Universal OpenAI-Compatible** y **ElevenLabs Nativo** (`/with-timestamps` + continuidad prosódica).
+- **Reproducción en segundo plano nativa en Android** y **Exportación de capítulos a audiolibro (`.wav` / `.mp3`)**.
 
 ---
 

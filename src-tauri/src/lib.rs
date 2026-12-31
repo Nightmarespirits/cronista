@@ -1,9 +1,10 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use cronista_core::documents::parsers::import_document_bytes;
 use cronista_core::documents::text_normalizer::normalize_for_speech;
+use cronista_core::documents::xray::{query_reader_memory, suggest_chapter_ambient_mood};
 use cronista_core::models::{
-    AudioCacheStats, Book, NarrationRules, SynthesisPayload, SynthesisRequest, TtsConfiguration,
-    VoiceProfile,
+    AudioCacheStats, Book, NarrationRules, ReaderMemoryResult, SynthesisPayload, SynthesisRequest,
+    TtsConfiguration, VoiceProfile,
 };
 use cronista_core::tts::audio_cache::DiskAudioCache;
 use cronista_core::tts::local_onnx::{
@@ -30,6 +31,20 @@ fn import_document(file_name: String, bytes_base64: String) -> Result<Book, Stri
 #[tauri::command]
 fn normalize_sentence(text: String, rules: NarrationRules, language: String) -> String {
     normalize_for_speech(&text, &rules, &language)
+}
+
+#[tauri::command]
+fn search_reader_memory(
+    book: Book,
+    query: String,
+    up_to_sentence_index: usize,
+) -> ReaderMemoryResult {
+    query_reader_memory(&book, &query, up_to_sentence_index)
+}
+
+#[tauri::command]
+fn detect_chapter_mood(chapter_text: String) -> String {
+    suggest_chapter_ambient_mood(&chapter_text).to_string()
 }
 
 #[tauri::command]
@@ -165,6 +180,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             import_document,
             normalize_sentence,
+            search_reader_memory,
+            detect_chapter_mood,
             synthesize_sentence,
             list_onnx_voice_packs,
             download_onnx_voice_pack,

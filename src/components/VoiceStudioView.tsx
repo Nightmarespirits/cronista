@@ -392,6 +392,130 @@ export function VoiceStudioView({
         </div>
       )}
 
+      {/* Multi-Voice Theater Mode & 256-dim Kokoro-82M Voice Alchemy */}
+      <div className="studio-panel" id="theater-alchemy-panel">
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: 12,
+            flexWrap: 'wrap',
+            marginBottom: 12,
+          }}
+        >
+          <div>
+            <h3 style={{ margin: '0 0 4px' }} className="font-serif-editorial">
+              Modo Teatro Multivoz y Alquimia de Voces (Kokoro-82M)
+            </h3>
+            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+              Asigna una voz distinta a los diálogos literarios (<code>—</code>, <code>«…»</code>, <code>"…"</code>) y fusiona vectores de estilo de 256 dimensiones para crear timbres únicos.
+            </p>
+          </div>
+          <span className="provider-badge">Dramatización IA · $0</span>
+        </div>
+
+        <div className="toggle-row">
+          <span>
+            <strong>Modo Teatro Multivoz:</strong> cambiar automáticamente de voz en diálogos
+          </span>
+          <input
+            id="toggle-theater-dialogue"
+            type="checkbox"
+            checked={config.theaterDialogueEnabled}
+            onChange={(e) =>
+              onUpdateConfig({ ...config, theaterDialogueEnabled: e.target.checked })
+            }
+          />
+        </div>
+
+        {config.theaterDialogueEnabled && (
+          <div className="field-grid" style={{ marginBottom: 10 }}>
+            <label className="field-label">
+              Voz para Diálogos de Personajes (ONNX)
+              <select
+                className="field-input"
+                value={config.dialogueOnnxPackId}
+                onChange={(e) =>
+                  onUpdateConfig({ ...config, dialogueOnnxPackId: e.target.value })
+                }
+              >
+                {onnxPacks.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.language}){p.installed ? ' · Instalada' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        <div className="field-grid" style={{ marginTop: 10, marginBottom: 10 }}>
+          <label className="field-label">
+            Alquimia Kokoro-82M · Voz secundaria a fusionar
+            <select
+              className="field-input"
+              value={config.kokoroBlendPackId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                onUpdateConfig({
+                  ...config,
+                  kokoroBlendPackId: nextId,
+                  kokoroBlendRatio: nextId
+                    ? config.kokoroBlendRatio > 0
+                      ? config.kokoroBlendRatio
+                      : 0.25
+                    : 0,
+                });
+              }}
+            >
+              <option value="">Sin mezcla (100% voz principal)</option>
+              {onnxPacks
+                .filter((p) => p.architecture === 'kokoro_82m' && p.id !== config.localOnnxPackId)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.gender})
+                  </option>
+                ))}
+            </select>
+          </label>
+
+          <label className="field-label">
+            <span>
+              Proporción de mezcla vectorial 256-dim ({Math.round(config.kokoroBlendRatio * 100)}%)
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={0.5}
+              step={0.05}
+              disabled={!config.kokoroBlendPackId}
+              value={config.kokoroBlendRatio}
+              onChange={(e) =>
+                onUpdateConfig({
+                  ...config,
+                  kokoroBlendRatio: Number(e.target.value),
+                })
+              }
+              style={{ accentColor: 'var(--accent)', marginTop: 8 }}
+            />
+          </label>
+        </div>
+
+        <div className="toggle-row">
+          <span>
+            <strong>Ritmo Prosódico Humano:</strong> cadencia adaptativa en títulos, citas y diálogos
+          </span>
+          <input
+            type="checkbox"
+            checked={config.adaptiveProsodyPacing}
+            onChange={(e) =>
+              onUpdateConfig({ ...config, adaptiveProsodyPacing: e.target.checked })
+            }
+          />
+        </div>
+      </div>
+
       {/* System Voices Configuration */}
       {config.activeProvider === 'system_native' && (
         <div className="studio-panel">

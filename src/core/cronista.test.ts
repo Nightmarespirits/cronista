@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  AmbientSoundscapeEngine,
+  mapWhisperVolumeToGain,
+} from './ambientEngine';
+import {
   concatenateWavChunksClient,
   estimateWordBoundariesClient,
   normalizeInBrowser,
+  queryReaderMemoryClient,
+  suggestChapterAmbientMoodClient,
 } from './bridge';
 import {
   createSampleBooks,
@@ -12,8 +18,11 @@ import {
   splitSentencesClient,
 } from './sampleBooks';
 import {
+  AMBIENT_PRESETS,
   BUILTIN_ONNX_PACKS,
+  DEFAULT_AMBIENT_CONFIG,
   DEFAULT_NARRATION_RULES,
+  DEFAULT_READER_PREFS,
   DEFAULT_TTS_CONFIG,
 } from '../types/cronista';
 
@@ -86,13 +95,68 @@ describe('Cronista Frontend Core', () => {
     expect(getBookStats(samples[0]).totalWords).toBeGreaterThan(150);
   });
 
-  it('ships both Kokoro-82M and Piper VITS ONNX voice packs and defaults to local_onnx', () => {
+  it('ships both Kokoro-82M and Piper VITS ONNX voice packs and defaults to local_onnx and 3D curl', () => {
     const kokoro = BUILTIN_ONNX_PACKS.filter((p) => p.architecture === 'kokoro_82m');
     const piper = BUILTIN_ONNX_PACKS.filter((p) => p.architecture === 'piper_vits');
     expect(kokoro.length).toBeGreaterThanOrEqual(5);
     expect(piper.length).toBeGreaterThanOrEqual(6);
     expect(DEFAULT_TTS_CONFIG.activeProvider).toBe('local_onnx');
     expect(DEFAULT_TTS_CONFIG.localOnnxPackId).toBe('kokoro_es_ef_dora');
+    expect(DEFAULT_TTS_CONFIG.dialogueOnnxPackId).toBe('kokoro_es_em_alex');
+    expect(DEFAULT_READER_PREFS.pageTurnMode).toBe('curl');
+    expect(AMBIENT_PRESETS.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it('enforces anti-spoiler Reader Memory cutoff and classifies chapter ambient moods', () => {
+    const [esBook] = createSampleBooks();
+    const sentences = getAllSentences(esBook);
+    const elenaSentence = sentences.find((s) => s.text.includes('Elena'));
+    expect(elenaSentence).toBeDefined();
+
+    // Searching before Elena's first appearance must return 0 mentions (no spoilers!)
+    const beforeElena = queryReaderMemoryClient(
+      esBook,
+      'Elena',
+      elenaSentence!.globalIndex - 1,
+    );
+    expect(beforeElena.totalMentionsSoFar).toBe(0);
+    expect(beforeElena.firstMention).toBeNull();
+
+    // Searching at or after Elena's sentence reveals her first appearance
+    const atElena = queryReaderMemoryClient(
+      esBook,
+      'Elena',
+      elenaSentence!.globalIndex,
+    );
+    expect(atElena.totalMentionsSoFar).toBe(1);
+    expect(atElena.firstMention?.sentenceGlobalIndex).toBe(elenaSentence!.globalIndex);
+
+    expect(
+      suggestChapterAmbientMoodClient('La sombra del misterio caminaba en silencio entre la niebla.'),
+    ).toBe('mystery');
+    expect(
+      suggestChapterAmbientMoodClient('La nave cruzó la órbita del planeta rumbo a otra galaxia.'),
+    ).toBe('cosmos');
+    expect(
+      suggestChapterAmbientMoodClient('La lluvia golpeaba la ventana de la biblioteca llena de manuscritos.'),
+    ).toBe('rain_library');
+  });
+
+  it('maps ambient whisper volume onto an ultra-low non-masking gain range and resolves adaptive mood', () => {
+    expect(mapWhisperVolumeToGain(0)).toBe(0);
+    const defaultGain = mapWhisperVolumeToGain(DEFAULT_AMBIENT_CONFIG.volume);
+    expect(defaultGain).toBeGreaterThan(0.01);
+    expect(defaultGain).toBeLessThan(0.06);
+    expect(mapWhisperVolumeToGain(1)).toBeLessThanOrEqual(0.16);
+
+    const ambient = new AmbientSoundscapeEngine();
+    ambient.updateConfig({
+      ...DEFAULT_AMBIENT_CONFIG,
+      preset: 'fireplace',
+      adaptiveChapterMood: true,
+    });
+    ambient.setChapterSuggestedMood('mystery');
+    expect(ambient.getEffectivePreset()).toBe('mystery');
   });
 
   it('concatenates chapter WAV chunks with inter-sentence silence gap', () => {

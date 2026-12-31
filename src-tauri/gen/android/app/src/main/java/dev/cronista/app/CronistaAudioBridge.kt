@@ -34,6 +34,8 @@ class CronistaAudioBridge(
         private val mainHandler = Handler(Looper.getMainLooper())
         @Volatile
         private var webViewRef: WeakReference<WebView>? = null
+        @Volatile
+        var volumeKeyPagingEnabled: Boolean = false
 
         fun attachWebView(webView: WebView) {
             webViewRef = WeakReference(webView)
@@ -42,6 +44,11 @@ class CronistaAudioBridge(
         fun dispatchActionToWeb(action: String) {
             val payload = JSONObject().put("action", action).toString()
             evalJs("window.dispatchEvent(new CustomEvent('cronista-media-action', { detail: $payload }));")
+        }
+
+        fun dispatchVolumePage(direction: String) {
+            val payload = JSONObject().put("direction", direction).toString()
+            evalJs("window.dispatchEvent(new CustomEvent('cronista-volume-page', { detail: $payload }));")
         }
 
         fun dispatchTtsEvent(type: String, id: String, start: Int = -1, end: Int = -1, message: String = "") {
@@ -255,6 +262,11 @@ class CronistaAudioBridge(
                 Log.w(TAG, "setSystemBarsTheme failed", t)
             }
         }
+    }
+
+    @JavascriptInterface
+    fun setVolumeKeyPaging(enabled: Boolean) {
+        volumeKeyPagingEnabled = enabled
     }
 
     @JavascriptInterface
